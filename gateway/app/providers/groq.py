@@ -15,6 +15,6 @@ class GroqAdapter(OpenAIHttpAdapter):
         498: ErrorKind.RATE_LIMITED,  # Groq's "flex tier" has no capacity left
     }
 
-    def _error_of(self, chunk: dict[str, Any]) -> Any:
+    def _error_of(self, reply: dict[str, Any]) -> Any:
         """Groq may also say in its own field why it stopped a stream early."""
-        return super()._error_of(chunk) or (chunk.get("x_groq") or {}).get("error")
+        return super()._error_of(reply) or (reply.get("x_groq") or {}).get("error")

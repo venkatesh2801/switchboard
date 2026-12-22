@@ -13,7 +13,7 @@ LOCAL_HOSTS = {"fake-provider", "localhost", "127.0.0.1", "::1"}
 
 
 class ProviderConfig(BaseModel):
-    kind: Literal["fake", "groq"]  # which adapter talks to it
+    kind: Literal["fake", "groq", "openrouter"]  # which adapter talks to it
     base_url: str
 
 

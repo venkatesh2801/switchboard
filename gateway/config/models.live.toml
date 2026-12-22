@@ -5,7 +5,19 @@
 kind = "groq"
 base_url = "https://api.groq.com/openai/v1"
 
+[providers.openrouter]
+kind = "openrouter"
+base_url = "https://openrouter.ai/api/v1"
+
 [models."gpt-oss-20b"]
 provider = "groq"
 provider_model = "openai/gpt-oss-20b"
 max_output_tokens = 65536
+fallbacks = ["nemotron-3.5-lightning"]
+
+# Free models come and go. If this one stops working, pick another from
+# https://openrouter.ai/collections/free-models and add its price in a new migration.
+[models."nemotron-3.5-lightning"]
+provider = "openrouter"
+provider_model = "nvidia/nemotron-3.5-lightning:free"
+max_output_tokens = 65536 # a guess, because no limit is published; the price is 0 anyway

@@ -14,6 +14,7 @@ from app.keys import KeyStore
 from app.providers.base import ProviderAdapter
 from app.providers.fake import FakeAdapter
 from app.providers.groq import GroqAdapter
+from app.providers.openrouter import OpenRouterAdapter
 from app.rate_limit import RateLimiter
 from app.redis_client import open_redis
 from app.request_id import RequestIdMiddleware, configure_logging
@@ -28,10 +29,14 @@ def build_adapter(
     if config.kind == "fake":
         return FakeAdapter(client, config.base_url, settings.total_timeout_seconds)
 
-    api_key = settings.groq_api_key.get_secret_value().strip()
+    adapter, secret = {
+        "groq": (GroqAdapter, settings.groq_api_key),
+        "openrouter": (OpenRouterAdapter, settings.openrouter_api_key),
+    }[config.kind]
+    api_key = secret.get_secret_value().strip()
     if not api_key:
-        raise ValueError("PROVIDER_MODE is live, but GROQ_API_KEY is empty")
-    return GroqAdapter(client, config.base_url, settings.total_timeout_seconds, api_key)
+        raise ValueError(f"PROVIDER_MODE is live, but {config.kind.upper()}_API_KEY is empty")
+    return adapter(client, config.base_url, settings.total_timeout_seconds, api_key)
 
 
 def build_client(settings: Settings) -> httpx.AsyncClient:

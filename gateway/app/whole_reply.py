@@ -6,19 +6,24 @@ also answer a request without streaming, and the other way round.
 
 import re
 from collections.abc import Iterator
+from itertools import groupby
 from typing import Any
 
 Json = dict[str, Any]
 
-TOP_FIELDS = ("id", "created", "model", "service_tier", "system_fingerprint")
+TOP_FIELDS = ("id", "created", "model", "provider", "service_tier", "system_fingerprint")
 TEXT_FIELDS = ("reasoning", "reasoning_content", "content", "refusal")
 # "channel" is Groq's note on which kind of text a piece holds. A whole reply doesn't have it.
-KNOWN_FIELDS = {"role", "tool_calls", "channel", *TEXT_FIELDS}
+KNOWN_FIELDS = {"role", "tool_calls", "reasoning_details", "channel", *TEXT_FIELDS}
 WORD = re.compile(r"\s*\S+|\s+")
 
 
 class CannotCollect(Exception):
     """The stream holds something that this code doesn't know how to join."""
+
+
+# All but the first mean that a field has a shape nobody expected.
+NOT_JOINABLE = (CannotCollect, AttributeError, KeyError, TypeError, ValueError)
 
 
 class ReplyCollector:
@@ -35,7 +40,7 @@ class ReplyCollector:
             return
         try:
             self._add(chunk)
-        except (CannotCollect, AttributeError, KeyError, TypeError):
+        except NOT_JOINABLE:
             # Only saving becomes impossible. The client still gets its stream.
             self._failed = True
 
@@ -51,7 +56,10 @@ class ReplyCollector:
         """None if a part of the stream could not be understood."""
         if self._failed:
             return None
-        choices = [choice.whole(index) for index, choice in sorted(self._choices.items())]
+        try:
+            choices = [choice.whole(index) for index, choice in sorted(self._choices.items())]
+        except NOT_JOINABLE:
+            return None
         reply = self._top | {"object": "chat.completion", "choices": choices}
         return reply | {"usage": self._usage} if self._usage else reply
 
@@ -60,6 +68,7 @@ class _Choice:
     def __init__(self) -> None:
         self._texts: dict[str, list[str]] = {}
         self._tool_calls: dict[int, _ToolCall] = {}
+        self._reasoning_details: list[Json] = []
         self._finish_reason: str | None = None
 
     def add(self, choice: Json) -> None:
@@ -71,6 +80,7 @@ class _Choice:
                 self._texts.setdefault(name, []).append(delta[name])
         for part in delta.get("tool_calls") or []:
             self._tool_calls.setdefault(part["index"], _ToolCall()).add(part)
+        self._reasoning_details += [dict(part) for part in delta.get("reasoning_details") or []]
         self._finish_reason = choice.get("finish_reason") or self._finish_reason
 
     def whole(self, index: int) -> Json:
@@ -79,12 +89,31 @@ class _Choice:
         if self._tool_calls:
             message["content"] = message["content"] or None
             message["tool_calls"] = [call.whole() for _, call in sorted(self._tool_calls.items())]
+        if self._reasoning_details:
+            message["reasoning_details"] = _joined_details(self._reasoning_details)
         return {
             "index": index,
             "message": message,
             "logprobs": None,
             "finish_reason": self._finish_reason,
         }
+
+
+def _joined_details(parts: list[Json]) -> list[Json]:
+    """OpenRouter's reasoning blocks. Pieces of one block follow each other.
+
+    https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
+    """
+    details = []
+    for _, group in groupby(parts, key=lambda part: (part.get("type"), part.get("index"))):
+        pieces = list(group)
+        detail: Json = {}
+        for piece in pieces:
+            detail |= {name: value for name, value in piece.items() if value is not None}
+        for name in {"text", "summary"} & detail.keys():
+            detail[name] = "".join(piece.get(name) or "" for piece in pieces)
+        details.append(detail)
+    return details
 
 
 class _ToolCall:

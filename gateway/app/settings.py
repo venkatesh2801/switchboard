@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     models_file: Path = Path("config/models.toml")
     live_models_file: Path = Path("config/models.live.toml")  # added only in live mode
     groq_api_key: SecretStr = SecretStr("")
+    openrouter_api_key: SecretStr = SecretStr("")
 
     connect_timeout_seconds: float = Field(default=2, gt=0)  # opening the connection
     read_timeout_seconds: float = Field(default=30, gt=0)  # silence between two pieces of data
