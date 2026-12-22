@@ -1,0 +1,238 @@
+.demo {
+  max-width: 880px;
+}
+
+.demo a,
+.link {
+  color: var(--blue);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+}
+
+.demo h1 {
+  margin-top: 48px;
+  font-size: clamp(27px, 5.4vw, 46px);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+.intro {
+  max-width: 56ch;
+  margin-top: 16px;
+  font-size: 18px;
+}
+
+.demo .board {
+  margin-top: 32px;
+}
+
+.demo .callers .end-name,
+.demo .destinations .end-name {
+  font-size: 17px;
+}
+
+.demo .end .note {
+  display: block;
+}
+
+.break,
+.repair {
+  width: 100%;
+  margin-top: 8px;
+  background: var(--surface);
+  font-weight: 600;
+}
+
+/* The width stays the same when the button changes its words. */
+.demo .destinations {
+  width: 232px;
+}
+
+.break {
+  border-color: var(--critical);
+}
+
+/* One cord. It is plugged into whoever is asked, and hangs down otherwise. */
+
+.patch path {
+  fill: none;
+  stroke: var(--blue);
+  stroke-width: 9;
+  stroke-linecap: round;
+  transition: d 160ms ease-out;
+}
+
+.patch .flow {
+  stroke: var(--surface);
+  stroke-width: 3;
+  stroke-dasharray: 2 16;
+  animation: flow 700ms linear infinite;
+}
+
+.patch .still {
+  opacity: 0;
+}
+
+.patch circle {
+  fill: var(--blue);
+  stroke: var(--surface);
+  stroke-width: 2;
+  transition: transform 160ms ease-out;
+}
+
+.patch.failed path {
+  stroke: var(--critical);
+}
+
+.patch.failed circle {
+  fill: var(--critical);
+}
+
+/* From the provider back to the app. */
+@keyframes flow {
+  to {
+    stroke-dashoffset: 18;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .patch path,
+  .patch circle {
+    transition: none;
+  }
+
+  .patch .flow {
+    animation: none;
+  }
+}
+
+.ask {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 10px;
+  margin-top: 24px;
+}
+
+.ask label,
+.ask .note {
+  grid-column: 1 / -1;
+}
+
+.ask label {
+  font-weight: 600;
+}
+
+.ask input {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 17px;
+}
+
+.ask .main {
+  margin: 0;
+  padding-inline: 28px;
+}
+
+.ask .main:disabled {
+  opacity: 0.6;
+  color: #ffffff;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  text-decoration: underline;
+}
+
+.reply {
+  min-height: 4.2em;
+  max-width: 62ch;
+  margin-top: 8px;
+  font-size: 20px;
+}
+
+.received {
+  max-width: 70ch;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-left: 4px solid var(--aqua);
+  background: color-mix(in srgb, var(--aqua) 10%, transparent);
+}
+
+.demo .numbers {
+  margin-top: 20px;
+}
+
+.demo .numbers dt {
+  color: var(--ink-2);
+}
+
+.demo .numbers dd {
+  font-size: 22px;
+}
+
+h3 {
+  margin-top: 28px;
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.steps {
+  margin-top: 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.steps li {
+  display: flex;
+  gap: 14px;
+  padding: 3px 0;
+}
+
+.steps .failed {
+  color: color-mix(in srgb, var(--critical) 78%, var(--ink)); /* easier to read than the pure one */
+}
+
+.steps .at {
+  flex: 0 0 58px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.small-print {
+  max-width: 76ch;
+  margin-top: 48px;
+}
+
+@media (max-width: 600px) {
+  .demo h1 {
+    margin-top: 28px;
+  }
+
+  .demo .board {
+    grid-template-columns: auto minmax(56px, 1fr) auto;
+  }
+
+  .demo .destinations {
+    width: 158px;
+  }
+
+  .demo tbody th {
+    max-width: 112px;
+  }
+
+  .break,
+  .repair {
+    padding-inline: 8px;
+    font-size: 14px;
+  }
+}

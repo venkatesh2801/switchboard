@@ -21,6 +21,7 @@ services:
       READ_TIMEOUT_SECONDS: ${READ_TIMEOUT_SECONDS:-30}
       TOTAL_TIMEOUT_SECONDS: ${TOTAL_TIMEOUT_SECONDS:-60}
       HIDE_PRIVATE_DATA: ${HIDE_PRIVATE_DATA:-true}
+      DEMO_PAGE: ${DEMO_PAGE:-true}
     depends_on:
       fake-provider:
         condition: service_healthy

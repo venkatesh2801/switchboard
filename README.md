@@ -4,7 +4,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: hiding private data from providers, several gateways behind a load balancer, a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
+Built so far: a public demo page, hiding private data from providers, several gateways behind a load balancer, a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
 
 ## Start
 
@@ -12,7 +12,21 @@ Copy `.env.example` to `.env`, set `ADMIN_TOKEN`, then:
 
     docker compose up --build --wait
 
-This also starts Postgres and Redis, and brings the tables up to date. The dashboard is then at http://localhost:8000/dashboard/ and asks for your `ADMIN_TOKEN`.
+This also starts Postgres and Redis, and brings the tables up to date. Then open:
+
+- http://localhost:8000 for the demo page
+- http://localhost:8000/dashboard/ for the dashboard, which asks for your `ADMIN_TOKEN`
+
+## Demo page
+
+Ask a question, break the main provider, and ask again. The page shows each step the gateway takes, who answers, how long it took and what it would cost.
+
+- Everybody can open it, so it can't reach a real provider, not even in live mode. Its two providers are pretend and live inside the gateway (`gateway/app/demo.py`). The retries, the circuit breaker, the fallback, the streaming and the hiding of private data are the same code that real requests use.
+- Each visitor has their own providers to break. All visitors together can ask 120 questions a minute.
+- Its circuit breaker pauses after 3 failures and for 15 seconds, so that you can watch it.
+- The questions are not logged and don't show up on the dashboard.
+- Each gateway remembers its own visitors. With several gateways, a pause can seem to come and go.
+- `DEMO_PAGE=false` in `.env` turns it off.
 
 ## Several gateways
 

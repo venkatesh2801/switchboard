@@ -113,9 +113,9 @@ export function Connections({ report }: { report: Report }) {
   );
 }
 
-const JACK = 14; // half the width of a socket
+export const JACK = 14; // half the width of a socket
 
-function Jack({ x, y }: { x: number; y: number }) {
+export function Jack({ x, y }: { x: number; y: number }) {
   return (
     <g className="jack">
       <circle cx={x} cy={y} r={JACK - 1} />
