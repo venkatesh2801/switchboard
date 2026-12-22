@@ -1,12 +1,16 @@
 """The gateway's HTTP surface, driven by the real OpenAI SDK with a stub adapter."""
 
+from contextlib import asynccontextmanager
+
 import httpx2  # the OpenAI SDK's client library, a separate package from httpx
 import openai
 import pytest
 
+from app.db import DatabaseUnavailable
 from app.main import app
 from app.providers.base import ErrorKind, ProviderError
 
+AUTH = {"Authorization": "Bearer good-key"}
 MESSAGES = [{"role": "user", "content": "hello"}]
 
 
@@ -22,9 +26,36 @@ class StubAdapter:
         return self.result
 
 
+class StubKeys:
+    async def verify(self, key):
+        if key == "db-down":
+            raise DatabaseUnavailable("refused")
+        return 7 if key == "good-key" else None
+
+
+class StubRequestLog:
+    def __init__(self):
+        self.records = []
+
+    def write_soon(self, record):
+        self.records.append(record)
+
+    async def drain(self):
+        pass
+
+
 @pytest.fixture
-async def stub(completion):
+async def stub(completion, monkeypatch):
+    @asynccontextmanager
+    async def no_database(url, pool_size):
+        yield None
+
+    monkeypatch.setattr("app.main.open_database", no_database)
+    monkeypatch.setenv("DATABASE_URL", "unused")
+    monkeypatch.setenv("ADMIN_TOKEN", "an-admin-token-for-tests")
     async with app.router.lifespan_context(app):
+        app.state.keys = StubKeys()
+        app.state.request_log = StubRequestLog()
         adapter = StubAdapter()
         adapter.result = completion
         app.state.adapters["fake"] = adapter
@@ -34,7 +65,9 @@ async def stub(completion):
 @pytest.fixture
 async def http(stub):
     transport = httpx2.ASGITransport(app=app, raise_app_exceptions=False)
-    async with httpx2.AsyncClient(transport=transport, base_url="http://gateway") as client:
+    async with httpx2.AsyncClient(
+        transport=transport, base_url="http://gateway", headers=AUTH
+    ) as client:
         yield client
 
 
@@ -42,7 +75,7 @@ async def http(stub):
 def sdk(http):
     # The SDK retries 429 and 5xx twice by default, which would hide failures here.
     return openai.AsyncOpenAI(
-        base_url="http://gateway/v1", api_key="unused", http_client=http, max_retries=0
+        base_url="http://gateway/v1", api_key="good-key", http_client=http, max_retries=0
     )
 
 
@@ -106,6 +139,7 @@ async def test_bad_requests_get_openai_errors(http, kwargs, param):
         (ErrorKind.RATE_LIMITED, 429, "provider_rate_limited"),
         (ErrorKind.TIMEOUT, 504, "provider_timeout"),
         (ErrorKind.UNREACHABLE, 502, "provider_unreachable"),
+        (ErrorKind.OVERLOADED, 503, "gateway_overloaded"),
         (ErrorKind.FAILED, 502, "provider_error"),
     ],
 )
@@ -134,3 +168,82 @@ async def test_a_gateway_bug_hides_its_details(http, stub):
     assert "secret detail" not in response.text
     assert response.json()["error"]["type"] == "api_error"
     assert response.headers["x-request-id"]
+
+
+@pytest.mark.parametrize("header", [None, "Bearer wrong", "Basic good-key", "good-key"])
+async def test_no_valid_key_means_no_call(http, stub, header):
+    http.headers.pop("Authorization")
+    headers = {"Authorization": header} if header else {}
+    response = await http.post(
+        "/v1/chat/completions", json={"model": "fake-ok", "messages": MESSAGES}, headers=headers
+    )
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "invalid_api_key"
+    assert stub.seen is None
+
+
+async def test_a_database_outage_is_not_blamed_on_the_key(http, stub):
+    response = await http.post(
+        "/v1/chat/completions",
+        json={"model": "fake-ok", "messages": MESSAGES},
+        headers={"Authorization": "Bearer db-down"},
+    )
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "database_unavailable"
+
+
+async def test_models_are_listed(sdk):
+    names = [model.id async for model in sdk.models.list()]
+    assert "fake-ok" in names
+
+
+async def test_admin_routes_refuse_a_client_key(http):
+    response = await http.get("/admin/keys")
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "invalid_admin_token"
+
+
+async def test_health_reports_the_provider_mode(http):
+    assert (await http.get("/health")).json() == {"status": "ok", "provider_mode": "fake"}
+
+
+async def test_a_success_is_logged(sdk):
+    raw = await sdk.chat.completions.with_raw_response.create(model="fake-ok", messages=MESSAGES)
+    [record] = app.state.request_log.records
+    assert record.request_id == raw.headers["x-request-id"]
+    assert (record.api_key_id, record.requested_model) == (7, "fake-ok")
+    assert (record.provider, record.provider_model) == ("fake", "fake-ok")
+    assert (record.status_code, record.error_code) == (200, None)
+    assert (record.prompt_tokens, record.completion_tokens) == (1, 2)
+
+
+@pytest.mark.parametrize(
+    ("model", "result", "key", "expected"),
+    [
+        ("fake-ok", None, "wrong", (401, "invalid_api_key", None, None)),
+        ("typo\x00", None, "good-key", (404, "model_not_found", 7, "typo")),
+        (
+            "fake-ok",
+            ProviderError(ErrorKind.TIMEOUT, "slow"),
+            "good-key",
+            (504, "provider_timeout", 7, "fake-ok"),
+        ),
+        ("fake-ok", RuntimeError("bug"), "good-key", (500, "internal_error", 7, "fake-ok")),
+    ],
+    ids=["bad-key", "unknown-model", "provider-error", "gateway-bug"],
+)
+async def test_failures_are_logged_too(http, stub, model, result, key, expected):
+    stub.result = result or stub.result
+    await http.post(
+        "/v1/chat/completions",
+        json={"model": model, "messages": MESSAGES},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    [record] = app.state.request_log.records
+    found = (record.status_code, record.error_code, record.api_key_id, record.requested_model)
+    assert found == expected
+
+
+async def test_other_routes_are_not_logged(http):
+    await http.get("/health")
+    assert app.state.request_log.records == []

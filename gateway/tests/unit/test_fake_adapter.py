@@ -13,7 +13,7 @@ BODY = {"model": "fake-ok", "messages": [{"role": "user", "content": "hello"}], 
 
 async def call(handler):
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        return await FakeAdapter(client, "http://fake/v1").chat_completion(BODY)
+        return await FakeAdapter(client, "http://fake/v1", total_timeout=5).chat_completion(BODY)
 
 
 def raises(error):
@@ -54,6 +54,7 @@ async def test_sends_the_request_and_returns_the_reply(completion):
         pytest.param(replies(200, json=["a"]), ErrorKind.FAILED, id="not-an-object"),
         pytest.param(raises(httpx.ReadTimeout("slow")), ErrorKind.TIMEOUT, id="read-timeout"),
         pytest.param(raises(httpx.ConnectTimeout("slow")), ErrorKind.TIMEOUT, id="connect-timeout"),
+        pytest.param(raises(httpx.PoolTimeout("full")), ErrorKind.OVERLOADED, id="pool-full"),
         pytest.param(raises(httpx.ConnectError("refused")), ErrorKind.UNREACHABLE, id="refused"),
         pytest.param(raises(httpx.RemoteProtocolError("cut")), ErrorKind.FAILED, id="dropped"),
     ],

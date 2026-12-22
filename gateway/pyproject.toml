@@ -3,9 +3,12 @@ name = "switchboard-gateway"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.20,<2",
+    "asyncpg>=0.32,<1",
     "fastapi>=0.168,<1",
     "httpx>=0.29,<1",
     "pydantic-settings>=2.16,<3",
+    "sqlalchemy[asyncio]>=2.0,<3",
     "uvicorn>=0.58,<1",
 ]
 
@@ -21,5 +24,8 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 testpaths = ["tests"]
-markers = ["e2e: needs the running Docker Compose stack"]
-addopts = "-m 'not e2e'"
+markers = [
+    "db: needs Postgres, such as the one in Docker Compose",
+    "e2e: needs the running Docker Compose stack",
+]
+addopts = "-m 'not db and not e2e'"

@@ -1,24 +1,61 @@
 """Run against the live stack: docker compose up --build --wait, then pytest -m e2e."""
 
 import os
+import re
+from pathlib import Path
 
+import httpx
 import openai
 import pytest
 
 pytestmark = pytest.mark.e2e
+GATEWAY = os.environ.get("SWITCHBOARD_URL", "http://localhost:8000")
 MESSAGES = [{"role": "user", "content": "hello"}]
 
 
+def admin_token():
+    if token := os.environ.get("ADMIN_TOKEN"):
+        return token
+    env_file = Path(__file__).parents[3] / ".env"
+    return re.search(r"^ADMIN_TOKEN=(.+)$", env_file.read_text(), re.MULTILINE)[1].strip()
+
+
+@pytest.fixture(scope="module")
+def admin():
+    headers = {"Authorization": f"Bearer {admin_token()}"}
+    with httpx.Client(base_url=GATEWAY, headers=headers) as client:
+        assert client.get("/health").json()["provider_mode"] == "fake"
+        yield client
+
+
+@pytest.fixture(scope="module")
+def key(admin):
+    created = admin.post("/admin/keys", json={"name": "e2e tests"}).raise_for_status().json()
+    yield created["key"]
+    admin.delete(f"/admin/keys/{created['id']}").raise_for_status()
+
+
+def sdk(key):
+    return openai.OpenAI(base_url=f"{GATEWAY}/v1", api_key=key, max_retries=0)
+
+
 @pytest.fixture
-def client():
-    return openai.OpenAI(
-        base_url=os.environ.get("SWITCHBOARD_URL", "http://localhost:8000/v1"),
-        api_key="unused-until-layer-2",
-        max_retries=0,
-    )
+def client(key):
+    return sdk(key)
 
 
-def test_openai_sdk_with_only_base_url_changed(client):
+def test_a_revoked_key_stops_working(admin):
+    created = admin.post("/admin/keys", json={"name": "e2e revoked"}).json()
+    client = sdk(created["key"])
+    client.models.list()
+    assert created["key"] not in admin.get("/admin/keys").text
+    assert admin.delete(f"/admin/keys/{created['id']}").status_code == 204
+    with pytest.raises(openai.AuthenticationError) as caught:
+        client.chat.completions.create(model="fake-ok", messages=MESSAGES)
+    assert caught.value.code == "invalid_api_key"
+
+
+def test_openai_sdk_with_only_base_url_and_key_changed(client):
     reply = client.chat.completions.create(model="fake-ok", messages=MESSAGES)
     assert reply.object == "chat.completion"
     assert reply.choices[0].message.role == "assistant"
