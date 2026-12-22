@@ -21,6 +21,7 @@ class OpenAIHttpAdapter:
         401: ErrorKind.AUTH_FAILED,
         403: ErrorKind.AUTH_FAILED,
         404: ErrorKind.MODEL_MISSING,
+        413: ErrorKind.TOO_LARGE,
         429: ErrorKind.RATE_LIMITED,
     }
 

@@ -1,7 +1,8 @@
 """Gets one reply, even when a provider fails: first by trying again, then by switching.
 
 A short problem, such as an error 500, is tried again on the same provider. A longer one,
-such as a timeout or a wrong key, goes straight to the next provider in the alias's list.
+such as a timeout or a wrong key, goes straight to the next provider in the alias's list. So
+does a request that is too large for the provider, because another one may take more text.
 A request that the provider calls invalid is the client's to fix, so it does neither.
 A provider that is paused for failing too often is skipped.
 

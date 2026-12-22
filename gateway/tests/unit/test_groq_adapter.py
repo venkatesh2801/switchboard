@@ -32,7 +32,7 @@ async def test_sends_our_key_to_the_right_address(completion):
     [
         (400, ErrorKind.INVALID_REQUEST),
         (401, ErrorKind.AUTH_FAILED),
-        (413, ErrorKind.INVALID_REQUEST),
+        (413, ErrorKind.TOO_LARGE),
         (429, ErrorKind.RATE_LIMITED),
         (498, ErrorKind.RATE_LIMITED),
         (503, ErrorKind.FAILED),

@@ -18,6 +18,7 @@ API_ERROR = "api_error"
 
 PROVIDER_ERRORS: dict[ErrorKind, tuple[int, str, str]] = {
     ErrorKind.INVALID_REQUEST: (400, INVALID, "invalid_request"),
+    ErrorKind.TOO_LARGE: (413, INVALID, "request_too_large"),
     ErrorKind.AUTH_FAILED: (502, API_ERROR, "provider_auth_failed"),
     ErrorKind.MODEL_MISSING: (502, API_ERROR, "provider_error"),
     ErrorKind.RATE_LIMITED: (429, "rate_limit_error", "provider_rate_limited"),

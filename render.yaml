@@ -17,8 +17,12 @@ services:
         sync: false
       - key: ADMIN_TOKEN
         generateValue: true
-      - key: PROVIDER_MODE # no real provider can be reached
-        value: fake
+      - key: PROVIDER_MODE # the demo page still uses pretend providers only
+        value: live
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
       - key: DB_CONNECT_SECONDS # Neon sleeps after 5 minutes and needs a moment to wake up
         value: "10"
       - key: REDIS_CONNECT_SECONDS

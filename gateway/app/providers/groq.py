@@ -5,13 +5,12 @@ from app.providers.openai_http import OpenAIHttpAdapter
 
 
 class GroqAdapter(OpenAIHttpAdapter):
-    """Groq speaks OpenAI's format, with a few status codes of its own.
+    """Groq speaks OpenAI's format, with a status code of its own.
 
     https://console.groq.com/docs/errors
     """
 
     kind_by_status: ClassVar[dict[int, ErrorKind]] = OpenAIHttpAdapter.kind_by_status | {
-        413: ErrorKind.INVALID_REQUEST,  # the request is too large
         498: ErrorKind.RATE_LIMITED,  # Groq's "flex tier" has no capacity left
     }
 

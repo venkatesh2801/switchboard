@@ -4,7 +4,45 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
+**Try it: [switchboard-0yiw.onrender.com](https://switchboard-0yiw.onrender.com)**. Break the main provider and watch the backup answer. It runs on a free plan, so the first visit can take a minute.
+
+[![The demo page after the main provider was broken: the backup provider has answered](docs/demo.png)](https://switchboard-0yiw.onrender.com)
+
 Built so far: a public demo page, hiding private data from providers, several gateways behind a load balancer, a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
+
+## How it works
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart TB
+    app["Your app, with any OpenAI SDK"]
+    visitor["Visitor of the demo page"]
+
+    subgraph gateway["Switchboard"]
+        check["1. Check the API key and its rate limit"]
+        hide["2. Hide private data"]
+        cache["3. Look for a saved reply"]
+        ask["4. Hold budget, then ask a provider<br>(retries, circuit breaker, fallback)"]
+        demo["Demo with two<br>pretend providers"]
+        check --> hide --> cache --> ask
+    end
+
+    postgres[("Postgres<br>keys, budgets, logs")]
+    redis[("Redis<br>limits, cache, breaker")]
+    groq["Groq"]
+    openrouter["OpenRouter"]
+
+    app -->|"issued key"| check
+    visitor -->|"no key"| demo
+    ask --> groq
+    ask -.->|"if Groq fails"| openrouter
+    gateway <--> postgres
+    gateway <--> redis
+```
+
+- The reply takes the same way back. The private data is put back in, and a complete reply is saved for next time. The log is written after the client has its reply.
+- Once a stream has started, the gateway can't switch to another provider. So it sends nothing until the provider's first real output, and up to then it can still retry or fall back.
+- One gateway is enough for a start. Several share Postgres and Redis behind nginx.
 
 ## Start
 
@@ -112,7 +150,7 @@ Streamed and whole replies share the cache. A saved reply is sent as a stream if
 ## Retries and fallback
 
 - A short failure, such as an error 500 or a refused connection, is tried again on the same provider, up to `MAX_RETRIES` extra times (2 by default). The wait grows each time and is partly random. If the provider asks for a wait of up to 2 seconds, the gateway waits that long.
-- If that fails, or after a timeout, the gateway asks the next model in the alias's `fallbacks` list in `gateway/config/models.toml`.
+- If that fails, after a timeout, or when the request is too large for the provider, the gateway asks the next model in the alias's `fallbacks` list in `gateway/config/models.toml`.
 - A request the provider calls invalid does neither.
 - The `x-switchboard-provider` reply header names the provider that answered. Replies from a fallback are not cached.
 - With a budget, each try needs its own hold. If the budget has no room for another try, the gateway stops and returns the provider's error.
@@ -198,7 +236,7 @@ Rebuild after changing any code or config.
 `render.yaml` describes the setup for free plans: the gateway on [Render](https://render.com/docs/free), Postgres at [Neon](https://neon.com/pricing) and Redis at [Upstash](https://upstash.com/pricing/redis).
 
 1. Create a Postgres project at Neon and a Redis database at Upstash, both in Singapore, and copy their addresses.
-2. In Render, choose New > Blueprint and pick this repository. It asks for the two addresses and makes up an `ADMIN_TOKEN`.
+2. In Render, choose New > Blueprint and pick this repository. It asks for the two addresses and the keys of Groq and OpenRouter, and makes up an `ADMIN_TOKEN`.
 
 What to expect from the free plans (checked 2026-12-22):
 
@@ -207,7 +245,7 @@ What to expect from the free plans (checked 2026-12-22):
 - Upstash allows 500,000 commands a month, and a rate limit check takes 7. So the demo page counts its visitors without Redis.
 - Connections to both are encrypted, and the gateway checks their certificates.
 
-It starts in fake mode without the fake provider, so only the demo page gives answers.
+It runs in live mode. Real models need a key that you issued, and the demo page uses its pretend providers only. The fake provider isn't there, so models like `fake-ok` don't answer.
 
 ## Tests
 

@@ -113,9 +113,10 @@ async def test_then_the_next_provider_gets_its_own_model_name(clock):
         failed(ErrorKind.TIMEOUT),
         failed(ErrorKind.AUTH_FAILED),
         failed(ErrorKind.MODEL_MISSING),
+        failed(ErrorKind.TOO_LARGE),
         failed(ErrorKind.RATE_LIMITED, retry_after=30),
     ],
-    ids=["timeout", "wrong-key", "no-such-model", "long-rate-limit"],
+    ids=["timeout", "wrong-key", "no-such-model", "too-large", "long-rate-limit"],
 )
 async def test_a_longer_problem_switches_at_once(clock, error):
     first = Provider(error)

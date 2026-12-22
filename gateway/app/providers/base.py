@@ -5,6 +5,7 @@ from typing import Any, Protocol
 
 class ErrorKind(StrEnum):
     INVALID_REQUEST = "invalid_request"  # the provider rejected what the client sent
+    TOO_LARGE = "too_large"  # more text than this provider takes, but another one may take more
     AUTH_FAILED = "auth_failed"  # the provider rejected our key, not the client's
     MODEL_MISSING = "model_missing"  # the provider doesn't know the model we asked for
     RATE_LIMITED = "rate_limited"

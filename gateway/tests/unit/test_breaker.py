@@ -78,6 +78,7 @@ async def test_a_test_that_never_reports_does_not_pause_for_ever(breaker, clock)
         ErrorKind.INVALID_REQUEST,
         ErrorKind.AUTH_FAILED,
         ErrorKind.MODEL_MISSING,
+        ErrorKind.TOO_LARGE,
         ErrorKind.RATE_LIMITED,
         ErrorKind.OVERLOADED,
     ],
