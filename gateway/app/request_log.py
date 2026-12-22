@@ -71,7 +71,7 @@ class RequestRecord:
     cache_hit: bool = False
     retry_count: int = 0
     fell_back: bool = False
-    first_token_ms: int | None = None  # only for a streamed reply
+    first_token_ms: int | None = None  # only for a streamed reply from a provider
     started: float = field(default_factory=time.perf_counter)
     attempts: list[Attempt] = field(default_factory=list)
     status_code: int = 500

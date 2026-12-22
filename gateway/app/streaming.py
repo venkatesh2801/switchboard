@@ -12,7 +12,7 @@ those and still fail.
 import asyncio
 import json
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
 from typing import Any
 
@@ -28,8 +28,10 @@ from app.keys import ApiKey
 from app.providers.base import ErrorKind, ProviderError
 from app.request_log import RequestRecord
 from app.schemas import ChatCompletionRequest
+from app.whole_reply import ReplyCollector, as_chunks
 
 Chunk = dict[str, Any]
+Save = Callable[[dict[str, Any]], Awaitable[None]]
 
 # "reasoning" and "reasoning_content" are what a model thinks before it answers.
 OUTPUT_FIELDS = ("content", "reasoning", "reasoning_content", "tool_calls", "refusal")
@@ -48,6 +50,20 @@ def event(payload: Any) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
+def stream_options(body: ChatCompletionRequest) -> dict[str, Any]:
+    options = (body.model_extra or {}).get("stream_options")
+    return options if isinstance(options, dict) else {}
+
+
+def for_client(chunk: Chunk, wants_usage: bool) -> str | None:
+    """The event to send, without token counts that the client did not ask for."""
+    if not wants_usage and "usage" in chunk:
+        if chunk["usage"] and not chunk.get("choices"):
+            return None  # this chunk exists only for its token counts
+        chunk = {name: value for name, value in chunk.items() if name != "usage"}
+    return event(chunk)
+
+
 async def start_stream(
     state: State,
     key: ApiKey,
@@ -57,8 +73,7 @@ async def start_stream(
 ) -> "ReplyStream":
     """Call one provider once, and return when its reply has really started."""
     provider_body = body.to_provider_body(target.provider_model)
-    options = provider_body.get("stream_options")
-    options = options if isinstance(options, dict) else {}
+    options = stream_options(body)
     # Always ask for the token counts, because the cost depends on them.
     provider_body["stream_options"] = options | {"include_usage": True}
 
@@ -93,7 +108,7 @@ async def start_stream(
         call,
         held_back,
         chunks,
-        client_wants_usage=bool(options.get("include_usage")),
+        wants_usage=bool(options.get("include_usage")),
         seconds_left=state.settings.stream_timeout_seconds,
     )
 
@@ -106,24 +121,31 @@ class ReplyStream:
         call: Call,
         held_back: list[Chunk],
         chunks: AsyncGenerator[Chunk],
-        client_wants_usage: bool,
+        wants_usage: bool,
         seconds_left: float,
     ) -> None:
         self._record = call.record
         self._call = call
         self._held_back = held_back
         self._chunks = chunks
-        self._client_wants_usage = client_wants_usage
+        self._wants_usage = wants_usage
         self._ends_at = asyncio.get_running_loop().time() + seconds_left
         self._usage: Chunk = {}
         self._complete = False
         self._error: ProviderError | None = None
+        self._collector: ReplyCollector | None = None
+        self._save: Save | None = None
+
+    def save_with(self, save: Save) -> None:
+        """Call this before the stream begins. Only a finished reply is saved."""
+        self._collector = ReplyCollector()
+        self._save = save
 
     async def events(self) -> AsyncGenerator[str]:
         """What the client receives."""
         try:
             for chunk in self._held_back:
-                if text := self._for_client(chunk):
+                if text := self._pass_on(chunk):
                     yield text
             while True:
                 try:
@@ -133,7 +155,7 @@ class ReplyStream:
                     break
                 except TimeoutError as exc:
                     raise ProviderError(ErrorKind.TIMEOUT, "The reply took too long") from exc
-                if text := self._for_client(chunk):
+                if text := self._pass_on(chunk):
                     yield text
         except ProviderError as error:
             self._error = error
@@ -141,16 +163,17 @@ class ReplyStream:
             yield event({"error": describe(error).body})
             return
         self._complete = True
+        # Before [DONE], so a client that asks again at once finds the saved reply.
+        if self._save and self._collector and (reply := self._collector.whole_reply()):
+            await self._save(reply)
         yield DONE
 
-    def _for_client(self, chunk: Chunk) -> str | None:
+    def _pass_on(self, chunk: Chunk) -> str | None:
         if chunk.get("usage"):
             self._usage = chunk
-        if not self._client_wants_usage and "usage" in chunk:
-            if chunk["usage"] and not chunk.get("choices"):
-                return None  # this chunk exists only because the gateway asked for it
-            chunk = {name: value for name, value in chunk.items() if name != "usage"}
-        return event(chunk)
+        if self._collector:
+            self._collector.add(chunk)
+        return for_client(chunk, self._wants_usage)
 
     async def close(self) -> None:
         """Let go of the provider and settle the budget, however the stream ended."""
@@ -166,17 +189,33 @@ class ReplyStream:
             self._record.error_code = "client_disconnected"
 
 
-class ChatStreamResponse(StreamingResponse):
-    def __init__(self, reply: ReplyStream) -> None:
+async def replay(reply: dict[str, Any], wants_usage: bool) -> AsyncGenerator[str]:
+    """A saved reply in the form of a stream."""
+    for chunk in as_chunks(reply):
+        if text := for_client(chunk, wants_usage):
+            yield text
+    yield DONE
+
+
+class EventStreamResponse(StreamingResponse):
+    def __init__(self, events: AsyncGenerator[str]) -> None:
         # The second header stops proxies such as nginx from collecting the words first.
         headers = {"cache-control": "no-cache", "x-accel-buffering": "no"}
-        super().__init__(reply.events(), headers=headers, media_type="text/event-stream")
+        super().__init__(events, headers=headers, media_type="text/event-stream")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        with suppress(ClientDisconnect):
+            await super().__call__(scope, receive, send)
+
+
+class ChatStreamResponse(EventStreamResponse):
+    def __init__(self, reply: ReplyStream) -> None:
+        super().__init__(reply.events())
         self._reply = reply
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
-            with suppress(ClientDisconnect):
-                await super().__call__(scope, receive, send)
+            await super().__call__(scope, receive, send)
         finally:
             # Not inside events(): when the client leaves, that code is cancelled, and so
             # would be every wait in its own clean-up.

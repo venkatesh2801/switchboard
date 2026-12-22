@@ -1,3 +1,5 @@
+from functools import partial
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 
@@ -7,7 +9,13 @@ from app.cache import cache_key
 from app.errors import INVALID, GatewayError
 from app.rate_limit import enforce_rate_limit
 from app.schemas import ChatCompletionRequest
-from app.streaming import ChatStreamResponse, start_stream
+from app.streaming import (
+    ChatStreamResponse,
+    EventStreamResponse,
+    replay,
+    start_stream,
+    stream_options,
+)
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
@@ -31,14 +39,6 @@ async def chat_completions(body: ChatCompletionRequest, request: Request) -> Res
     headers["x-switchboard-provider"] = first.provider
     api_key = request.state.api_key
 
-    if body.stream:
-        headers["x-switchboard-cache"] = "bypass"
-        try:
-            reply = await ask_providers(start_stream, state, api_key, targets, body, record)
-        finally:
-            headers["x-switchboard-provider"] = record.provider
-        return ChatStreamResponse(reply)
-
     key = cache_key(api_key.id, first, body.to_provider_body(first.provider_model))
     # The standard header: no-cache asks for a new reply, no-store also keeps it out of the cache.
     wishes = request.headers.get("cache-control", "").lower()
@@ -49,14 +49,23 @@ async def chat_completions(body: ChatCompletionRequest, request: Request) -> Res
         headers["x-switchboard-cache"] = "hit"
         record.cache_hit = True
         record.set_usage(saved)
+        if body.stream:
+            wants_usage = bool(stream_options(body).get("include_usage"))
+            return EventStreamResponse(replay(saved, wants_usage))
         return JSONResponse(saved)
 
     headers["x-switchboard-cache"] = "miss" if may_read else "bypass"
     try:
-        completion = await ask_providers(complete, state, api_key, targets, body, record)
+        ask_once = start_stream if body.stream else complete
+        reply = await ask_providers(ask_once, state, api_key, targets, body, record)
     finally:
         headers["x-switchboard-provider"] = record.provider  # the last one asked
     # A reply from a fallback is not saved: the first choice should answer once it is back.
-    if may_store and not record.fell_back:
-        await state.cache.put(key, completion)
-    return JSONResponse(completion)
+    may_store = may_store and not record.fell_back
+    if body.stream:
+        if may_store:
+            reply.save_with(partial(state.cache.put, key))
+        return ChatStreamResponse(reply)
+    if may_store:
+        await state.cache.put(key, reply)
+    return JSONResponse(reply)

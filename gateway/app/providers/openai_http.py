@@ -70,8 +70,8 @@ class OpenAIHttpAdapter:
                         await _drain(events)
                         return
                     chunk = _parsed(event)
-                    if chunk.get("error"):
-                        raise self._error_in_stream(chunk["error"])
+                    if error := self._error_of(chunk):
+                        raise self._error_in_stream(error)
                     yield chunk
             # Without [DONE], nobody can tell a complete reply from one that was cut off.
             raise ProviderError(
@@ -90,9 +90,13 @@ class OpenAIHttpAdapter:
             message, code = f"The provider returned HTTP {response.status_code}", None
         return ProviderError(kind, message, code, retry_after=wait)
 
+    def _error_of(self, chunk: dict[str, Any]) -> Any:
+        """The error inside a chunk, if there is one."""
+        return chunk.get("error")
+
     def _error_in_stream(self, error: Any) -> ProviderError:
         """The status was already 200, so some providers put the real one in the code."""
-        details = error if isinstance(error, dict) else {}
+        details = error if isinstance(error, dict) else {"message": error}
         code = details.get("code")
         kind = self.kind_by_status.get(code) if type(code) is int else None
         message = str(details.get("message") or "The provider failed during the reply")

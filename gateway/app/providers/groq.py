@@ -1,4 +1,4 @@
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from app.providers.base import ErrorKind
 from app.providers.openai_http import OpenAIHttpAdapter
@@ -14,3 +14,7 @@ class GroqAdapter(OpenAIHttpAdapter):
         413: ErrorKind.INVALID_REQUEST,  # the request is too large
         498: ErrorKind.RATE_LIMITED,  # Groq's "flex tier" has no capacity left
     }
+
+    def _error_of(self, chunk: dict[str, Any]) -> Any:
+        """Groq may also say in its own field why it stopped a stream early."""
+        return super()._error_of(chunk) or (chunk.get("x_groq") or {}).get("error")
