@@ -43,4 +43,5 @@ class Settings(BaseSettings):
 
     demo_page: bool = True  # a public page with pretend providers
 
-    db_pool_size: int = Field(default=5, gt=0)  # Neon's free tier allows few connections
+    db_pool_size: int = Field(default=5, gt=0)
+    db_connect_seconds: float = Field(default=2, gt=0)  # a sleeping Neon needs longer to wake up

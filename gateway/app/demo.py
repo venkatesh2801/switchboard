@@ -8,6 +8,7 @@ the fallback and streaming.
 
 import asyncio
 import time
+from collections import deque
 from collections.abc import AsyncGenerator, Callable
 from decimal import Decimal
 from typing import Any
@@ -47,6 +48,9 @@ PRICE = Price(input_usd_per_mtok=Decimal(1), output_usd_per_mtok=Decimal(2))  # 
 FAILURES = 3
 PAUSE_SECONDS = 15
 MOST_VISITORS = 1000
+
+QUESTIONS_A_MINUTE = 120  # from all visitors together, so nobody's address is needed
+NOBODY = ApiKey(id=0, requests_per_minute=None, budget_usd=None)  # real keys start at 1
 
 TARGETS = [
     ModelAlias(provider=name, provider_model="pretend", max_output_tokens=200)
@@ -90,6 +94,21 @@ class Demo:
     def __init__(self, state: State) -> None:
         self._state = state
         self._breakers: dict[str, dict[str, Breaker]] = {}
+        self._asked: deque[float] = deque()
+
+    def seconds_until_a_turn(self) -> float:
+        """Take a turn and return 0, or return how long to wait for one.
+
+        This is counted here and not in Redis, because a free Redis allows only so many commands
+        a month, and strangers could use them all up.
+        """
+        now = time.monotonic()
+        while self._asked and self._asked[0] <= now - 60:
+            self._asked.popleft()
+        if len(self._asked) >= QUESTIONS_A_MINUTE:
+            return self._asked[0] + 60 - now
+        self._asked.append(now)
+        return 0
 
     def breakers_of(self, visitor: str) -> dict[str, Breaker]:
         breakers = self._breakers.pop(visitor, None) or {
@@ -101,7 +120,7 @@ class Demo:
         return breakers
 
     async def answer(
-        self, question: str, broken: bool, visitor: str, key: ApiKey, request_id: str
+        self, question: str, broken: bool, visitor: str, request_id: str
     ) -> AsyncGenerator[str]:
         """Server-sent events: what the gateway does, then the reply, then what it took."""
         started = time.perf_counter()
@@ -134,7 +153,9 @@ class Demo:
                 },
             }
         )
-        asking = asyncio.create_task(ask_providers(start_stream, state, key, TARGETS, body, record))
+        asking = asyncio.create_task(
+            ask_providers(start_stream, state, NOBODY, TARGETS, body, record)
+        )
         asking.add_done_callback(lambda _: steps.put_nowait(None))
         try:
             while step := await steps.get():

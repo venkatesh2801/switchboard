@@ -8,10 +8,9 @@ from fastapi import FastAPI
 from starlette.datastructures import State
 
 from app import attempts, demo
-from app.demo import MOST_VISITORS, Demo
+from app.demo import MOST_VISITORS, QUESTIONS_A_MINUTE, Demo
 from app.errors import install_error_handlers
 from app.main import app
-from app.rate_limit import Decision
 from app.request_id import RequestIdMiddleware
 from app.request_log import RequestLogMiddleware
 from app.routes import demo as routes
@@ -28,16 +27,6 @@ class NoBudgets:
         assert hold is None
 
 
-class Limiter:
-    def __init__(self):
-        self.asked = []
-        self.allowed = True
-
-    async def check(self, key_id, limit, request_id):
-        self.asked.append((key_id, limit))
-        return Decision(self.allowed, 0, 0 if self.allowed else 7.5)
-
-
 @pytest.fixture
 def state(monkeypatch):
     async def no_wait(seconds):
@@ -47,7 +36,7 @@ def state(monkeypatch):
     monkeypatch.setattr(demo, "THINKING_SECONDS", 0)
     monkeypatch.setattr(demo, "WORD_SECONDS", 0)
     settings = Settings(database_url="unused", redis_url="unused", admin_token="x" * 16)
-    state = State({"settings": settings, "budgets": NoBudgets(), "rate_limiter": Limiter()})
+    state = State({"settings": settings, "budgets": NoBudgets()})
     state.demo = Demo(state)
     return state
 
@@ -131,12 +120,15 @@ async def test_only_the_latest_visitors_are_remembered(state):
 
 async def test_all_visitors_share_one_limit(http, state):
     await ask(http, visitor=ANNA)
-    await ask(http, visitor=BEN)
-    assert state.rate_limiter.asked == [(0, 120)] * 2  # real keys start at 1
-    state.rate_limiter.allowed = False
-    body = {"question": "Why?", "visitor": ANNA}
+    for _ in range(QUESTIONS_A_MINUTE - 1):
+        assert state.demo.seconds_until_a_turn() == 0
+    body = {"question": "Why?", "visitor": BEN}
     response = await http.post("/demo/ask", json=body)
-    assert (response.status_code, response.headers["retry-after"]) == (429, "8")
+    assert (response.status_code, response.headers["retry-after"]) == (429, "60")
+
+    state.demo._asked[0] -= 60  # a minute later, the first question no longer counts
+    assert (await http.post("/demo/ask", json=body)).status_code == 200
+    assert (await http.post("/demo/ask", json=body)).status_code == 429
 
 
 @pytest.mark.parametrize(

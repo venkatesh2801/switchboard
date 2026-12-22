@@ -10,11 +10,13 @@ from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 from app.auth import require_admin
+from app.body import JsonBody
 from app.errors import INVALID, GatewayError
 
 # Written in full, because Decimal turns a small zero into "0E-8".
 Usd = Annotated[Decimal, PlainSerializer(lambda amount: f"{amount:f}", return_type=str)]
 KeyId = Annotated[int, Path(ge=1, lt=2**63)]
+SMALL = 10_000  # bytes of a request body
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
 
@@ -55,7 +57,9 @@ class CreatedKey(Key):
 
 
 @router.post("/keys", status_code=201)
-async def create_key(body: NewKey, request: Request) -> CreatedKey:
+async def create_key(
+    body: Annotated[NewKey, Depends(JsonBody(NewKey, SMALL))], request: Request
+) -> CreatedKey:
     return CreatedKey(**await request.app.state.keys.create(body.name))
 
 
@@ -65,7 +69,9 @@ async def list_keys(request: Request) -> list[Key]:
 
 
 @router.patch("/keys/{key_id}")
-async def change_key(key_id: KeyId, body: KeyChange, request: Request) -> Key:
+async def change_key(
+    key_id: KeyId, body: Annotated[KeyChange, Depends(JsonBody(KeyChange, SMALL))], request: Request
+) -> Key:
     changes = body.model_dump(exclude_unset=True)
     if changes.get("budget_usd") is not None:
         await request.app.state.budgets.count_earlier_spending(key_id)

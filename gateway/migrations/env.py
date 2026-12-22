@@ -9,12 +9,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.db import connect_options
+
 LOCK = 6_318_745_201  # any number that nothing else in this database uses
 
 
 async def connect() -> asyncpg.Connection:
-    # asyncpg reads the URL itself, so the same DATABASE_URL works here and in the app.
-    return await asyncpg.connect(os.environ["DATABASE_URL"], timeout=10)
+    return await asyncpg.connect(**connect_options(os.environ["DATABASE_URL"]), timeout=30)
 
 
 def run(connection) -> None:

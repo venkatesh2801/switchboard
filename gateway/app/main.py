@@ -60,7 +60,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     catalog = catalog_for(settings)
     async with (
         build_client(settings) as client,
-        open_database(settings.database_url.get_secret_value(), settings.db_pool_size) as db,
+        open_database(
+            settings.database_url.get_secret_value(),
+            settings.db_pool_size,
+            settings.db_connect_seconds,
+        ) as db,
         open_redis(settings.redis_url.get_secret_value()) as redis,
     ):
         app.state.settings = settings

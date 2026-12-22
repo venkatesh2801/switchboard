@@ -1,10 +1,12 @@
 from functools import partial
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 
 from app.attempts import ask_providers, complete
 from app.auth import require_api_key
+from app.body import JsonBody
 from app.cache import cache_key
 from app.errors import INVALID, GatewayError
 from app.private_data import PrivateData
@@ -18,11 +20,14 @@ from app.streaming import (
     stream_options,
 )
 
+# Enough for pictures inside a prompt.
+Body = Annotated[ChatCompletionRequest, Depends(JsonBody(ChatCompletionRequest, 5_000_000))]
+
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
 
 @router.post("/v1/chat/completions", dependencies=[Depends(enforce_rate_limit)])
-async def chat_completions(body: ChatCompletionRequest, request: Request) -> Response:
+async def chat_completions(body: Body, request: Request) -> Response:
     record = request.state.record  # becomes the request_logs row
     record.set_requested_model(body.model)
 

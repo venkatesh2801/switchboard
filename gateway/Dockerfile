@@ -19,4 +19,4 @@ COPY --from=dashboard /srv/dist ./dashboard/dist
 ENV PATH="/srv/.venv/bin:$PATH"
 USER nobody
 # Bring the database up to date, then start. exec lets uvicorn receive the stop signal.
-CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

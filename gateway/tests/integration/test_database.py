@@ -136,9 +136,8 @@ async def test_a_failed_write_does_not_raise(db, caplog):
     assert "Lost the log of request" in caplog.text
 
 
-async def test_a_busy_pool_gives_up_instead_of_hanging(url, monkeypatch):
-    monkeypatch.setattr("app.db.ACQUIRE_SECONDS", 0.2)
-    async with open_database(url, pool_size=1) as db:
+async def test_a_busy_pool_gives_up_instead_of_hanging(url):
+    async with open_database(url, pool_size=1, connect_seconds=0.2) as db:
         slow = asyncio.create_task(db.execute("SELECT pg_sleep(1)"))
         await asyncio.sleep(0.1)
         with pytest.raises(DatabaseUnavailable):

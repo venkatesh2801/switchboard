@@ -1,18 +1,16 @@
 """The public demo page. It needs no key, so it has a limit for all visitors together."""
 
+import math
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
+from app.body import JsonBody
 from app.errors import INVALID, GatewayError
-from app.keys import ApiKey
-from app.rate_limit import enforce_rate_limit
 from app.routes.dashboard import BUILT_PAGE, HEADERS
 from app.streaming import EventStreamResponse
-
-# Real keys start at 1. Being one key for everybody, it needs no visitor's address, which
-# behind a proxy can be made up.
-VISITORS = ApiKey(id=0, requests_per_minute=120, budget_usd=None)
 
 
 class Question(BaseModel):
@@ -26,8 +24,16 @@ def demo_is_on(request: Request) -> None:
         raise GatewayError(404, "The demo is turned off", INVALID, "demo_off")
 
 
-def as_visitor(request: Request) -> None:
-    request.state.api_key = VISITORS
+def wait_for_a_turn(request: Request) -> None:
+    seconds = math.ceil(request.app.state.demo.seconds_until_a_turn())
+    if seconds:
+        request.state.response_headers["retry-after"] = str(seconds)
+        raise GatewayError(
+            429,
+            f"Too many questions from all visitors together. Try again in {seconds} s",
+            "rate_limit_error",
+            "rate_limit_exceeded",
+        )
 
 
 router = APIRouter(include_in_schema=False)
@@ -47,13 +53,12 @@ async def page() -> Response:
     return FileResponse(file, headers=HEADERS | {"cache-control": "no-cache"})
 
 
-@router.post(
-    "/demo/ask", dependencies=[only_if_on, Depends(as_visitor), Depends(enforce_rate_limit)]
-)
-async def ask(body: Question, request: Request) -> Response:
-    state = request.app.state
+@router.post("/demo/ask", dependencies=[only_if_on, Depends(wait_for_a_turn)])
+async def ask(
+    body: Annotated[Question, Depends(JsonBody(Question, 10_000))], request: Request
+) -> Response:
     return EventStreamResponse(
-        state.demo.answer(
-            body.question, body.broken, body.visitor, VISITORS, request.state.request_id
+        request.app.state.demo.answer(
+            body.question, body.broken, body.visitor, request.state.request_id
         )
     )
