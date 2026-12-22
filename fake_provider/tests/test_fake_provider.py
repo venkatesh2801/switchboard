@@ -62,7 +62,7 @@ async def sdk(url):
 
 
 def body(model="fake-ok", **extra):
-    return {"model": model, "messages": [{"role": "user", "content": "one two three"}], **extra}
+    return {"model": model, "messages": [{"role": "user", "content": "one two three"}]} | extra
 
 
 async def test_openai_sdk_can_read_a_reply(sdk):
@@ -137,6 +137,17 @@ async def test_a_stuck_request_does_not_block_others(client):
     assert not stuck.done()
     assert r.status_code == 200 and elapsed < 1
     await stuck
+
+
+async def test_flaky_fails_twice_per_question_and_then_works(client):
+    async def ask(words):
+        messages = [{"role": "user", "content": words}]
+        r = await client.post("/v1/chat/completions", json=body("fake-flaky", messages=messages))
+        return r.status_code
+
+    assert [await ask("a") for _ in range(2)] == [500, 500]
+    assert await ask("b") == 500  # another question has its own count
+    assert [await ask("a") for _ in range(2)] == [200, 500]
 
 
 async def test_connection_refused():

@@ -5,7 +5,9 @@ connection has already been accepted. To see it, call a port nobody listens on.
 """
 
 import asyncio
+import json
 import os
+from collections import Counter
 
 from fastapi.responses import HTMLResponse
 
@@ -43,10 +45,26 @@ async def slow_first_token(req: ChatRequest):
     return await reply(req, first_token_delay=SLOW_SECONDS)
 
 
+# How often each question has failed so far. Counting per question lets tests that use
+# different words run at the same time without disturbing each other.
+failures: Counter[str] = Counter()
+
+
+async def flaky(req: ChatRequest):
+    """Fails twice, then works, then starts again."""
+    question = json.dumps(req.messages, sort_keys=True)
+    if failures[question] < 2:
+        failures[question] += 1
+        return await server_error(req)
+    del failures[question]
+    return await reply(req)
+
+
 SCENARIOS = {
     "fake-ok": ok,
     "fake-429": rate_limited,
     "fake-500": server_error,
+    "fake-flaky": flaky,
     "fake-not-json": not_json,
     "fake-timeout": timeout,
     "fake-slow-first-token": slow_first_token,

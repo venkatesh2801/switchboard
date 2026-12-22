@@ -7,6 +7,7 @@ Looks like OpenAI's chat completions API. The model name picks what happens.
 | `fake-ok` | Normal reply, streamed or not |
 | `fake-429` | HTTP 429 with `Retry-After: 1` |
 | `fake-500` | HTTP 500 with an OpenAI error body |
+| `fake-flaky` | For the same messages: HTTP 500 twice, then a normal reply, then again from the start |
 | `fake-not-json` | HTTP 200 with an HTML body |
 | `fake-timeout` | Connects, then silence for 60 s, then a normal reply |
 | `fake-slow-first-token` | With `stream: true`: headers at once, first token after 3 s. Without: whole reply after 3 s |
@@ -23,7 +24,6 @@ listener, or stop this server.
 
 Change the delays with `FAKE_HANG_SECONDS`, `FAKE_SLOW_SECONDS` and `FAKE_TOKEN_GAP_SECONDS`.
 
-Not here yet: dying halfway through a stream (layer 4), and "fail twice, then
-work" (with retries, week 2). Token counts are word
+Not here yet: dying halfway through a stream (layer 4). Token counts are word
 counts, and the reply is always the same ten words unless the client sets a
 lower output limit.
