@@ -1,0 +1,39 @@
+# The load test and its own copy of the stack. Use it together with the main file:
+#
+#   docker compose -f compose.yaml -f loadtest/compose.yaml run --rm --build locust
+#
+# Nothing here can reach a real provider. The network has no way out to the internet, the
+# gateway is in fake mode whatever .env says, and it gets no provider keys.
+name: switchboard-load
+
+networks:
+  default:
+    internal: true
+
+services:
+  gateway:
+    ports: !reset []
+    environment:
+      ADMIN_TOKEN: only-for-the-load-test
+      PROVIDER_MODE: fake
+      GROQ_API_KEY: ""
+      OPENROUTER_API_KEY: ""
+
+  fake-provider:
+    ports: !reset []
+
+  postgres:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  locust:
+    image: locustio/locust:2.48.0
+    volumes:
+      - ./loadtest:/mnt/locust:ro
+    working_dir: /mnt/locust
+    entrypoint: ["python", "measure.py"]
+    depends_on:
+      gateway:
+        condition: service_healthy

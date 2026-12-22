@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: a dashboard, Prometheus metrics, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
+Built so far: a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
 
 ## Start
 
@@ -122,7 +122,7 @@ The first is the number of requests per second for each result. The second is th
 
 ## Fake and live mode
 
-`PROVIDER_MODE=fake` is the default. The gateway then refuses to start if a provider address isn't local, so nothing can use real quota. `PROVIDER_MODE=live` adds the models in `gateway/config/models.live.toml` and needs `GROQ_API_KEY` and `OPENROUTER_API_KEY`. Load tests must stay in fake mode.
+`PROVIDER_MODE=fake` is the default. The gateway then refuses to start if a provider address isn't local, so nothing can use real quota. `PROVIDER_MODE=live` adds the models in `gateway/config/models.live.toml` and needs `GROQ_API_KEY` and `OPENROUTER_API_KEY`. Load tests always run in fake mode.
 
 | Name to ask for | Provider and model | If it fails |
 | --- | --- | --- |
@@ -146,3 +146,39 @@ From `gateway/`:
 From `dashboard/`, after `npm install`:
 
     npm test
+
+## Load tests
+
+    docker compose -f compose.yaml -f loadtest/compose.yaml run --rm --build locust
+
+This takes about two minutes and prints the table below. It starts its own copy of the stack, so your data and your dashboard stay as they are. To stop the copy afterwards:
+
+    docker compose -f compose.yaml -f loadtest/compose.yaml down
+
+It can't reach a real provider. Its network has no way out to the internet, its gateway is always in fake mode, whatever `.env` says, and has no provider keys. It also refuses to start if the gateway says it is in live mode.
+
+**What this measures:** how much work the gateway itself can do. The fake provider answers at once, and each client asks again as soon as it has its reply. A real model needs far longer than the gateway, and its rate limit is reached far earlier. So these are not numbers for real traffic.
+
+Measured on 2026-12-22 with one gateway process, in Docker Desktop on a Windows laptop (Intel Core i5-12450H, 8 cores, 12 threads). The same laptop also ran the clients, the fake provider, Postgres and Redis:
+
+| Test | Requests per second | Average | p50 | p95 | p99 | Refused |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| One client, straight to the fake provider | 1411 | 0.7 ms | 1 ms | 1 ms | 1 ms | 0.0% |
+| One client, through the gateway | 277 | 3.5 ms | 3 ms | 4 ms | 5 ms | 0.0% |
+| 50 clients, straight to the fake provider | 2938 | 17.0 ms | 16 ms | 21 ms | 30 ms | 0.0% |
+| 50 clients, through the gateway | 377 | 132.2 ms | 120 ms | 230 ms | 310 ms | 0.0% |
+| 50 clients, replies from the cache | 1061 | 47.0 ms | 44 ms | 150 ms | 260 ms | 0.0% |
+| 50 clients, streams of half a second | 94 | 549.1 ms | 540 ms | 630 ms | 680 ms | 0.0% |
+| 100 clients, streams of half a second | 161 | 637.7 ms | 620 ms | 790 ms | 910 ms | 0.0% |
+| 200 clients, streams of half a second | 139 | 1472.0 ms | 1600 ms | 2100 ms | 2700 ms | 0.4% |
+| 400 clients, streams of half a second | 151 | 2433.7 ms | 2600 ms | 3400 ms | 3500 ms | 19.2% |
+
+- The gateway adds about 2.8 ms to a request when it is not busy.
+- One process handles about 380 requests per second, or about 1,060 from the cache. The limit is the one CPU core that a Python process can use. In a profile on a cloud machine that core was full, and about 40% of its time went to the HTTP client that calls the provider.
+- It keeps at most 100 provider connections open (`max_provider_connections` in `gateway/app/settings.py`), so about 100 streams run at the same time. With more clients, each one waits longer, and the total per second doesn't grow. If no connection is free within 2 seconds, or the database doesn't answer in time, the client gets a 503.
+- All 22,959 requests of this run were in the database at the end, also the refused ones.
+
+The first runs, on a cloud machine with 4 CPU cores, found two problems. Both are fixed:
+
+- A small package, `sniffio`, was missing in the Docker image. The HTTP client looked for it on disk at every request, which used 10% of the time. With it, 50 clients went from about 340 to about 430 requests per second. Results differ by about 5% from run to run.
+- Each request wrote its own log rows, and all of them competed for 5 database connections. With up to 400 clients, 441 of about 5,700 requests were missing from the log or only partly there. Now the rows are written many at a time over one connection, and tried again if the database is slow.
