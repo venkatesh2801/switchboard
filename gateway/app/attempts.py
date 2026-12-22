@@ -3,6 +3,7 @@
 A short problem, such as an error 500, is tried again on the same provider. A longer one,
 such as a timeout or a wrong key, goes straight to the next provider in the alias's list.
 A request that the provider calls invalid is the client's to fix, so it does neither.
+A provider that is paused for failing too often is skipped.
 
 Each attempt is a separate provider call, so each one gets its own hold on the budget.
 """
@@ -16,6 +17,7 @@ from typing import Any
 
 from starlette.datastructures import State
 
+from app.breaker import Breaker
 from app.budget import Budgets, Hold
 from app.catalog import ModelAlias
 from app.errors import PROVIDER_ERRORS, GatewayError
@@ -45,6 +47,10 @@ def wait_before_retry(error: ProviderError, retries: int, max_retries: int) -> f
     return random.uniform(0, min(FIRST_BACKOFF_SECONDS * 2**retries, LONGEST_WAIT_SECONDS))
 
 
+def nobody_was_asked(failure: ProviderError | None) -> bool:
+    return failure is None or failure.kind is ErrorKind.PAUSED
+
+
 async def ask_providers[Reply](
     ask_once: Callable[..., Awaitable[Reply]],
     state: State,
@@ -68,21 +74,25 @@ async def ask_providers[Reply](
                 return await ask_once(state, key, target, body, record)
             except GatewayError:
                 # The budget has no room. That explains a first attempt, but not a later one.
-                if failure is None:
+                if nobody_was_asked(failure):
                     raise
                 break
             except ProviderError as error:
                 if error.kind is ErrorKind.OVERLOADED:
                     raise  # every provider shares our connections, so switching won't help
                 if error.kind is ErrorKind.INVALID_REQUEST:
-                    if not record.fell_back:
+                    if not record.fell_back or nobody_was_asked(failure):
                         raise
-                    break  # the first provider had accepted it, so keep that one's error
+                    break  # an earlier provider had accepted it, so keep that one's error
+                if error.kind is ErrorKind.PAUSED and failure is not None:
+                    break  # an earlier error says more
                 failure = error
 
             wait = wait_before_retry(failure, retries, state.settings.max_retries)
             if wait is None or time.monotonic() + wait > give_up_at:
                 break
+            if state.breakers[target.provider].seconds_left > wait:
+                break  # this failure was one too many
             await sleep(wait)
             retries += 1
             record.retry_count += 1
@@ -95,9 +105,14 @@ async def ask_providers[Reply](
 
 @dataclass
 class Call:
-    """One call to one provider: its hold on the budget and its row in request_attempts."""
+    """One call to one provider.
+
+    It has a hold on the budget and a row in request_attempts, and its result decides
+    whether the provider is paused.
+    """
 
     budgets: Budgets
+    breaker: Breaker
     hold: Hold | None
     record: RequestRecord
     attempt: Attempt
@@ -112,19 +127,28 @@ class Call:
         provider_body: dict[str, Any],
         record: RequestRecord,
     ) -> "Call":
+        breaker = state.breakers[target.provider]
+        breaker.check()  # first, so a paused provider costs no database query
         hold = await state.budgets.hold(key, target, provider_body)
+        try:
+            breaker.start()  # last, so a request without budget can't use up the test
+        except ProviderError:
+            await state.budgets.settle(hold, 0, 0)
+            raise
         record.provider = target.provider
         record.provider_model = target.provider_model
         attempt = Attempt(target.provider, target.provider_model)
         record.attempts.append(attempt)
-        return cls(state.budgets, hold, record, attempt, time.perf_counter())
+        return cls(state.budgets, breaker, hold, record, attempt, time.perf_counter())
 
     async def succeed(self, reply: dict[str, Any]) -> None:
         """The reply is anything with OpenAI's usage field."""
+        self.breaker.succeeded()
         self.record.set_usage(reply)
         await self._end(self.record.prompt_tokens, self.record.completion_tokens)
 
     async def fail(self, error: ProviderError, may_have_cost: bool = False) -> None:
+        self.breaker.failed(error.kind)
         _, _, self.attempt.error_code = PROVIDER_ERRORS[error.kind]
         tokens = None if error.may_have_cost or may_have_cost else 0
         await self._end(tokens, tokens)

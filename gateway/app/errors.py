@@ -24,6 +24,7 @@ PROVIDER_ERRORS: dict[ErrorKind, tuple[int, str, str]] = {
     ErrorKind.TIMEOUT: (504, API_ERROR, "provider_timeout"),
     ErrorKind.UNREACHABLE: (502, API_ERROR, "provider_unreachable"),
     ErrorKind.OVERLOADED: (503, API_ERROR, "gateway_overloaded"),
+    ErrorKind.PAUSED: (503, API_ERROR, "provider_paused"),
     ErrorKind.FAILED: (502, API_ERROR, "provider_error"),
 }
 
@@ -70,7 +71,7 @@ def describe(exc: ProviderError) -> GatewayError:
 
 async def on_provider_error(request: Request, exc: ProviderError) -> JSONResponse:
     headers = {}
-    if exc.kind is ErrorKind.RATE_LIMITED:
+    if exc.kind in (ErrorKind.RATE_LIMITED, ErrorKind.PAUSED):  # here waiting does help
         if exc.retry_after is not None:
             headers["retry-after"] = str(math.ceil(exc.retry_after))
     elif exc.kind is not ErrorKind.OVERLOADED:

@@ -1,8 +1,9 @@
-"""Create, list, change and revoke API keys. Every route needs ADMIN_TOKEN."""
+"""API keys and the state of the providers. Every route needs ADMIN_TOKEN."""
 
+import math
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
@@ -77,6 +78,26 @@ async def change_key(key_id: KeyId, body: KeyChange, request: Request) -> Key:
 async def revoke_key(key_id: KeyId, request: Request) -> None:
     if not await request.app.state.keys.revoke(key_id):
         raise no_such_key(key_id)
+
+
+class Provider(BaseModel):
+    name: str
+    status: Literal["ok", "paused", "testing"]  # testing: the next request decides
+    failures_in_a_row: int
+    paused_for_seconds: int
+
+
+@router.get("/providers")
+async def list_providers(request: Request) -> list[Provider]:
+    return [
+        Provider(
+            name=name,
+            status=breaker.status,
+            failures_in_a_row=breaker.failures,
+            paused_for_seconds=math.ceil(breaker.seconds_left),
+        )
+        for name, breaker in request.app.state.breakers.items()
+    ]
 
 
 def no_such_key(key_id: int) -> GatewayError:

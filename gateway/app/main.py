@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
+from app.breaker import Breaker
 from app.budget import Budgets
 from app.cache import ResponseCache
 from app.catalog import ProviderConfig, catalog_for
@@ -61,6 +62,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.adapters = {
             name: build_adapter(config, client, settings)
             for name, config in catalog.providers.items()
+        }
+        app.state.breakers = {
+            name: Breaker(name, settings.breaker_failures, settings.breaker_pause_seconds)
+            for name in catalog.providers
         }
         app.state.keys = KeyStore(db)
         app.state.budgets = Budgets(db)

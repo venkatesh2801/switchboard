@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     max_retries: int = Field(default=2, ge=0, le=5)  # extra tries on the same provider
     retry_window_seconds: float = Field(default=60, gt=0)  # no new try starts after this
 
+    breaker_failures: int = Field(default=5, ge=0)  # in a row; 0 turns the breaker off
+    breaker_pause_seconds: float = Field(default=30, gt=0)
+
     cache_ttl_seconds: int = Field(default=3600, ge=0)  # 0 turns the cache off
 
     db_pool_size: int = Field(default=5, gt=0)  # Neon's free tier allows few connections
