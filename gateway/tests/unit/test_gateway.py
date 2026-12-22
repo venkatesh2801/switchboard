@@ -1,5 +1,6 @@
 """The gateway's HTTP surface, driven by the real OpenAI SDK with a stub adapter."""
 
+import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
@@ -48,7 +49,7 @@ class StubAdapter:
 
 def chunk(delta, finish_reason=None):
     choice = {"index": 0, "delta": delta, "finish_reason": finish_reason}
-    return {"id": "c", "choices": [choice], "usage": None}
+    return {"id": "c", "object": "chat.completion.chunk", "choices": [choice], "usage": None}
 
 
 class StubKeys:
@@ -498,7 +499,7 @@ async def test_the_sdk_reads_a_stream(sdk, stub):
     assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks) == "hello back"
     assert stream.response.headers["content-type"].startswith("text/event-stream")
     assert stream.response.headers["x-switchboard-provider"] == "fake"
-    assert stream.response.headers["x-switchboard-cache"] == "bypass"
+    assert stream.response.headers["x-switchboard-cache"] == "miss"
 
     # The gateway needs the token counts, but this client did not ask to see them.
     assert stub.seen["stream_options"] == {"include_usage": True}
@@ -539,3 +540,80 @@ async def test_a_failure_after_the_first_word_reaches_the_sdk(sdk, stub):
     [record] = app.state.request_log.records
     assert (record.status_code, record.error_code) == (200, "provider_error")
     assert app.state.budgets.settled[-1] == ("the hold", None, None)
+
+
+async def ask_for_stream(http, **fields):
+    state, response = await ask(http, stream=True, **fields)
+    events = [event.removeprefix("data: ") for event in response.text.split("\n\n")[:-1]]
+    return state, events
+
+
+def text_in(events):
+    chunks = [json.loads(event) for event in events if event != "[DONE]"]
+    return "".join(c["choices"][0]["delta"].get("content", "") for c in chunks if c["choices"])
+
+
+async def test_a_saved_stream_is_replayed_as_a_stream(http, stub):
+    first, live = await ask_for_stream(http)
+    second, replayed = await ask_for_stream(http)
+    assert (first, second, stub.calls) == ("miss", "hit", 1)
+    assert replayed == live  # chunk by chunk, so the client can't tell the difference
+    assert len(app.state.budgets.settled) == 1
+    record = app.state.request_log.records[1]
+    assert (record.cache_hit, record.prompt_tokens, record.completion_tokens) == (True, 1, 2)
+    assert (record.status_code, record.error_code) == (200, None)
+
+
+async def test_the_sdk_reads_a_replayed_stream_with_token_counts(sdk, stub):
+    for _ in range(2):
+        stream = await sdk.chat.completions.create(
+            model="fake-ok", messages=MESSAGES, stream=True, stream_options={"include_usage": True}
+        )
+        chunks = [chunk async for chunk in stream]
+        assert "".join(c.choices[0].delta.content or "" for c in chunks[:-1]) == "hello back"
+        assert (chunks[-1].choices, chunks[-1].usage.total_tokens) == ([], 3)
+        assert all(chunk.usage is None for chunk in chunks[:-1])
+    assert stub.calls == 1
+
+
+@pytest.mark.parametrize("stream_first", [True, False])
+async def test_streamed_and_whole_replies_share_the_cache(http, stub, stream_first):
+    if stream_first:
+        await ask_for_stream(http)
+        state, response = await ask(http)
+        reply = response.json()
+        assert reply["object"] == "chat.completion"
+        assert reply["choices"][0]["message"] == {"role": "assistant", "content": "hello back"}
+        assert reply["choices"][0]["finish_reason"] == "stop"
+        assert reply["usage"]["total_tokens"] == 3
+    else:
+        await ask(http)
+        state, events = await ask_for_stream(http)
+        assert (text_in(events), events[-1]) == ("hello back", "[DONE]")
+    assert (state, stub.calls) == ("hit", 1)
+
+
+async def test_a_broken_stream_is_not_saved(http, stub):
+    stub.fails_midway = True
+    assert (await ask_for_stream(http))[0] == "miss"
+    stub.fails_midway = False
+    state, events = await ask_for_stream(http)
+    assert (state, events[-1], stub.calls) == ("miss", "[DONE]", 2)
+
+
+async def test_streams_follow_the_other_cache_rules(http, stub):
+    app.state.adapters["fake_down"] = down = StubAdapter()
+    down.result = ProviderError(ErrorKind.UNREACHABLE, "refused")
+    for _ in range(2):  # a fallback reply is not saved
+        assert (await ask_for_stream(http, model="fake-with-backup"))[0] == "miss"
+    no_store = {"Cache-Control": "no-store"}
+    assert (await ask_for_stream(http, headers=no_store))[0] == "bypass"
+    assert (await ask_for_stream(http))[0] == "miss"
+    assert (await ask_for_stream(http, headers={"Cache-Control": "no-cache"}))[0] == "bypass"
+    assert (await ask_for_stream(http))[0] == "hit"
+
+
+async def test_redis_down_does_not_stop_a_stream(http):
+    app.state.cache._redis.broken = True
+    state, events = await ask_for_stream(http)
+    assert (state, text_in(events), events[-1]) == ("miss", "hello back", "[DONE]")

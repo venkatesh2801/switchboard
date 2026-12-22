@@ -102,7 +102,7 @@ def no_waiting(monkeypatch):
     monkeypatch.setattr(attempts, "sleep", sleep)
 
 
-async def ask(*providers, client=None, first_token_timeout=5, stream_timeout=5):
+async def ask(*providers, client=None, first_token_timeout=5, stream_timeout=5, saved=None):
     names = [f"p{i}" for i in range(len(providers))]
     record = RequestRecord(request_id="r")
     budgets = Budgets()
@@ -119,6 +119,13 @@ async def ask(*providers, client=None, first_token_timeout=5, stream_timeout=5):
     targets = [ModelAlias(provider=name, provider_model="m", max_output_tokens=1) for name in names]
     client = client or Client()
     reply = await ask_providers(start_stream, state, None, targets, BODY, record)
+    if saved is not None:
+
+        async def save(whole_reply):
+            await asyncio.sleep(0)
+            saved.append(whole_reply)
+
+        reply.save_with(save)
     scope = {"type": "http", "asgi": {"spec_version": "2.3"}}  # what uvicorn says
     await ChatStreamResponse(reply)(scope, client.receive, client.send)
     assert [provider.open for provider in providers] == [0] * len(providers)
@@ -194,3 +201,15 @@ async def test_when_the_client_leaves_the_provider_is_let_go(hangs_up_after):
 )
 def test_what_counts_as_real_output(piece, expected):
     assert has_output(piece) is expected
+
+
+async def test_only_a_finished_reply_is_saved():
+    saved = []
+    await ask(Provider(ROLE, HELLO, BROKEN), saved=saved)
+    await ask(Provider(HELLO, HANG), stream_timeout=0.05, saved=saved)
+    await ask(Provider(ROLE, HELLO, HANG), client=Client(hangs_up_after=2), saved=saved)
+    assert saved == []
+    await ask(Provider(ROLE, HELLO, BACK, END, USAGE), saved=saved)
+    [reply] = saved
+    assert reply["choices"][0]["message"]["content"] == "hello back"
+    assert reply["usage"] == USAGE["usage"]

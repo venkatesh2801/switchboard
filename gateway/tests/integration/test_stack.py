@@ -245,3 +245,33 @@ def wait_until_nothing_is_held(spent):
             return total
         time.sleep(0.05)
     pytest.fail("the hold was never settled")
+
+
+def test_a_repeated_stream_comes_from_the_cache(admin):
+    created = admin.post("/admin/keys", json={"name": "e2e stream cache"}).json()
+    client = openai.OpenAI(base_url=f"{GATEWAY}/v1", api_key=created["key"], max_retries=0)
+
+    def ask(model="fake-ok"):
+        started = time.perf_counter()
+        reply = stream(client, model, stream_options={"include_usage": True})
+        chunks = [chunk.to_dict() for chunk in reply]
+        state = reply.response.headers["x-switchboard-cache"]
+        return state, chunks, time.perf_counter() - started
+
+    first, live, slow = ask()
+    second, replayed, fast = ask()
+    assert (first, second) == ("miss", "hit")
+    assert replayed == live
+    assert slow > 0.4
+    assert fast < 0.3
+
+    whole = client.chat.completions.with_raw_response.create(model="fake-ok", messages=MESSAGES)
+    assert whole.headers["x-switchboard-cache"] == "hit"
+    assert whole.parse().choices[0].message.content == (
+        "This is a fixed ten word reply from the fake."
+    )
+
+    for _ in range(2):  # a stream that broke is never saved
+        with pytest.raises(openai.APIError):
+            ask("fake-midstream-cut")
+    admin.delete(f"/admin/keys/{created['id']}")

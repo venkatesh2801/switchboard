@@ -56,3 +56,14 @@ def test_live_mode_without_a_key_stops_startup():
     )
     with pytest.raises(ValueError, match="GROQ_API_KEY is empty"):
         build_adapter(ProviderConfig(kind="groq", base_url=URL), None, settings)
+
+
+async def test_groqs_own_field_for_a_stream_that_stopped_early():
+    text = (
+        'data: {"choices": [], "x_groq": {"id": "req_1", "error": "ran out"}}\n\ndata: [DONE]\n\n'
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=text))
+    async with httpx.AsyncClient(transport=transport) as client:
+        with pytest.raises(ProviderError, match="ran out"):
+            async for _ in GroqAdapter(client, URL, 5, "key").stream_chat_completion({}):
+                pass

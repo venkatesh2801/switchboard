@@ -42,6 +42,8 @@ A budget is in US dollars per calendar month, in UTC. The real cost is known onl
 
 When a key sends exactly the same request again within an hour, it gets the saved reply, for free. It still counts towards the rate limit. Keys never share replies. Errors, and replies that were cut short, are not saved.
 
+Streamed and whole replies share the cache. A saved reply is sent as a stream if the client asks for one, all at once and in the same small pieces. A stream is saved only when it has finished, so not after a failure or if the client left early.
+
 - The `x-switchboard-cache` reply header says `hit`, `miss` or `bypass`.
 - Send `Cache-Control: no-cache` to get a new reply, for example for a "try again" button. `no-store` also keeps the reply out of the cache.
 - `CACHE_TTL_SECONDS` in `.env` changes the hour. `0` turns the cache off.
@@ -65,7 +67,6 @@ With `"stream": true` the reply arrives word by word, as with OpenAI.
 - If the client disconnects, the gateway drops the call to the provider and logs `client_disconnected`. The provider may still charge, so the whole budget hold is counted as spent.
 - `first_token_ms` in `request_logs` is the time until the first real output, including retries.
 - `FIRST_TOKEN_TIMEOUT_SECONDS` (30) and `STREAM_TIMEOUT_SECONDS` (300, counted from the first output) in `.env` set the limits.
-- Streamed replies don't use the cache yet, so their `x-switchboard-cache` header says `bypass`.
 
 ## Fake and live mode
 
