@@ -25,6 +25,7 @@ from app.attempts import Call
 from app.catalog import ModelAlias
 from app.errors import describe
 from app.keys import ApiKey
+from app.private_data import PrivateData, StreamRestorer
 from app.providers.base import ErrorKind, ProviderError
 from app.request_log import RequestRecord
 from app.schemas import ChatCompletionRequest
@@ -55,11 +56,11 @@ def stream_options(body: ChatCompletionRequest) -> dict[str, Any]:
     return options if isinstance(options, dict) else {}
 
 
-def for_client(chunk: Chunk, wants_usage: bool) -> str | None:
+def for_client(chunk: Chunk, wants_usage: bool) -> str:
     """The event to send, without token counts that the client did not ask for."""
     if not wants_usage and "usage" in chunk:
         if chunk["usage"] and not chunk.get("choices"):
-            return None  # this chunk exists only for its token counts
+            return ""  # this chunk exists only for its token counts
         chunk = {name: value for name, value in chunk.items() if name != "usage"}
     return event(chunk)
 
@@ -136,11 +137,17 @@ class ReplyStream:
         self._error: ProviderError | None = None
         self._collector: ReplyCollector | None = None
         self._save: Save | None = None
+        self._restorer: StreamRestorer | None = None
 
     def save_with(self, save: Save) -> None:
         """Call this before the stream begins. Only a finished reply is saved."""
         self._collector = ReplyCollector()
         self._save = save
+
+    def restore_with(self, private: PrivateData) -> None:
+        """Call this before the stream begins. The saved reply keeps the placeholders."""
+        if private.values:
+            self._restorer = StreamRestorer(private)
 
     async def events(self) -> AsyncGenerator[str]:
         """What the client receives."""
@@ -169,12 +176,13 @@ class ReplyStream:
             await self._save(reply)
         yield DONE
 
-    def _pass_on(self, chunk: Chunk) -> str | None:
+    def _pass_on(self, chunk: Chunk) -> str:
         if chunk.get("usage"):
             self._usage = chunk
         if self._collector:
             self._collector.add(chunk)
-        return for_client(chunk, self._wants_usage)
+        chunks = self._restorer.restore(chunk) if self._restorer else [chunk]
+        return "".join(for_client(chunk, self._wants_usage) for chunk in chunks)
 
     async def close(self) -> None:
         """Let go of the provider and settle the budget, however the stream ended."""

@@ -39,4 +39,6 @@ class Settings(BaseSettings):
 
     cache_ttl_seconds: int = Field(default=3600, ge=0)  # 0 turns the cache off
 
+    hide_private_data: bool = True  # phone numbers, emails, Aadhaar and PAN, from providers
+
     db_pool_size: int = Field(default=5, gt=0)  # Neon's free tier allows few connections

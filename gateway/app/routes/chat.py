@@ -7,6 +7,7 @@ from app.attempts import ask_providers, complete
 from app.auth import require_api_key
 from app.cache import cache_key
 from app.errors import INVALID, GatewayError
+from app.private_data import PrivateData
 from app.rate_limit import enforce_rate_limit
 from app.schemas import ChatCompletionRequest
 from app.streaming import (
@@ -39,6 +40,12 @@ async def chat_completions(body: ChatCompletionRequest, request: Request) -> Res
     headers["x-switchboard-provider"] = first.provider
     api_key = request.state.api_key
 
+    private = PrivateData()
+    if state.settings.hide_private_data:
+        # First of all, so neither a provider nor the cache gets to see the real values.
+        body = private.hide(body)
+        headers["x-switchboard-hidden"] = str(len(private.values))
+
     key = cache_key(api_key.id, first, body.to_provider_body(first.provider_model))
     # The standard header: no-cache asks for a new reply, no-store also keeps it out of the cache.
     wishes = request.headers.get("cache-control", "").lower()
@@ -49,6 +56,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request) -> Res
         headers["x-switchboard-cache"] = "hit"
         record.cache_hit = True
         record.set_usage(saved)
+        saved = private.restore(saved)
         if body.stream:
             wants_usage = bool(stream_options(body).get("include_usage"))
             return EventStreamResponse(replay(saved, wants_usage))
@@ -65,7 +73,8 @@ async def chat_completions(body: ChatCompletionRequest, request: Request) -> Res
     if body.stream:
         if may_store:
             reply.save_with(partial(state.cache.put, key))
+        reply.restore_with(private)
         return ChatStreamResponse(reply)
     if may_store:
         await state.cache.put(key, reply)
-    return JSONResponse(reply)
+    return JSONResponse(private.restore(reply))

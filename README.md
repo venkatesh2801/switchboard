@@ -4,7 +4,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: several gateways behind a load balancer, a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
+Built so far: hiding private data from providers, several gateways behind a load balancer, a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
 
 ## Start
 
@@ -59,6 +59,29 @@ A budget is in US dollars per calendar month, in UTC. The real cost is known onl
 - Set `max_completion_tokens` in your requests. Without it, the hold assumes the model's longest possible reply, and a small budget will refuse the request.
 - If a call times out or breaks halfway, the provider may still charge for it, so the whole hold is counted as spent. The same is true if the gateway stops in the middle of a call.
 - Costs come from the `model_prices` table. A key with a budget can't use a model that has no price there.
+
+## Private data
+
+Email addresses, phone numbers, Aadhaar numbers and PANs don't leave the gateway. The provider gets a placeholder for each, and the real value comes back in the reply:
+
+| Who | Text |
+| --- | --- |
+| The client sends | `Write to ravi@example.com` |
+| The provider gets | `Write to [EMAIL_1]` |
+| The provider answers | `I wrote to [EMAIL_1]` |
+| The client gets | `I wrote to ravi@example.com` |
+
+- This also works in a stream, where a placeholder can arrive in two pieces. The first piece then waits for the second.
+- Every text in the request is searched, also earlier messages, tool calls and their results. Images, audio and files are not.
+- The cache only holds placeholders. Two questions that differ only in such a value share one saved reply, and each client gets its own value back.
+- The `x-switchboard-hidden` reply header says how many values were hidden.
+- It looks for patterns, so names, street addresses and numbers written as words still reach the provider. A number with 12 digits counts as Aadhaar only if its check digit is right.
+- The model can't see the values, so it can't check or change them. If it writes a placeholder in another way, for example without the brackets, the client sees that instead of the value.
+- It takes about 0.1 ms for every 1,000 characters. `HIDE_PRIVATE_DATA=false` in `.env` turns it off.
+
+To see it work, ask the model `fake-echo`, which repeats your message. Then look at what it received:
+
+    docker compose logs fake-provider
 
 ## Cache
 
@@ -148,7 +171,7 @@ The first is the number of requests per second for each result. The second is th
 | `gpt-oss-20b` | Groq, `openai/gpt-oss-20b` | `nemotron-3.5-lightning` answers |
 | `nemotron-3.5-lightning` | OpenRouter, `nvidia/nemotron-3.5-lightning:free` | The client gets the error |
 
-- Don't send private data in live mode, not even to `gpt-oss-20b`, because it can end up at the free OpenRouter model. [Its page](https://openrouter.ai/nvidia/nemotron-3.5-lightning:free) says NVIDIA logs what is sent and uses it to improve its products.
+- Don't send names, addresses or other private data that the gateway can't find in live mode, not even to `gpt-oss-20b`, because it can end up at the free OpenRouter model. [Its page](https://openrouter.ai/nvidia/nemotron-3.5-lightning:free) says NVIDIA logs what is sent and uses it to improve its products.
 - OpenRouter allows 20 requests a minute and 50 a day on free models, or 1,000 a day after buying $10 of credits once ([limits](https://openrouter.ai/docs/api/reference/limits), checked 2026-12-22).
 - A new provider needs an adapter in `gateway/app/providers/` if it differs from OpenAI's format, an entry in the models file, and a price in a migration.
 

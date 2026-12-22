@@ -296,6 +296,26 @@ def provider_status(admin, name):
     return provider["status"]
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_private_data_is_hidden_from_the_provider(client, stream):
+    text = "Ravi: ravi@example.com, +91 98765 43210, 2345 6789 0124, ABCPE1234F."
+    raw = client.chat.completions.with_raw_response.create(
+        model="fake-echo",
+        messages=[{"role": "user", "content": text}],
+        stream=stream,
+        stream_options={"include_usage": True} if stream else openai.omit,
+    )
+    if stream:
+        *chunks, last = raw.parse()  # each has 4 characters, so all placeholders are cut
+        assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks) == text
+    else:
+        last = raw.parse()
+        assert last.choices[0].message.content == text
+    assert raw.headers["x-switchboard-hidden"] == "4"
+    # The provider counts words. It got one for each value, not three for the phone number.
+    assert last.usage.prompt_tokens == 5
+
+
 def test_a_dead_provider_is_paused_and_the_backup_answers_at_once(admin, client):
     times = []
     for _ in range(3):

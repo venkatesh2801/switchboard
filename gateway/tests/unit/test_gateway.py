@@ -24,6 +24,9 @@ from app.settings import ProviderMode
 
 AUTH = {"Authorization": "Bearer good-key"}
 MESSAGES = [{"role": "user", "content": "hello"}]
+NESTED = {}
+for _ in range(1500):
+    NESTED = {"content": NESTED}
 
 
 class StubAdapter:
@@ -202,8 +205,9 @@ async def test_unknown_model(sdk, stub):
         ({"json": {"messages": MESSAGES}}, "model"),
         ({"json": {"model": "fake-ok", "messages": []}}, "messages"),
         ({"content": "{oops", "headers": {"content-type": "application/json"}}, None),
+        ({"json": {"model": "fake-ok", "messages": [NESTED]}}, None),
     ],
-    ids=["no-model", "no-messages", "not-json"],
+    ids=["no-model", "no-messages", "not-json", "nested-too-deeply"],
 )
 async def test_bad_requests_get_openai_errors(http, kwargs, param):
     response = await http.post("/v1/chat/completions", **kwargs)
@@ -711,3 +715,61 @@ async def test_openrouter_answers_when_groq_has_no_quota_left(http, live, comple
     record = app.state.request_log.records[-1]
     assert (record.fell_back, record.retry_count) == (True, 0)
     assert [a.error_code for a in record.attempts] == ["provider_rate_limited", None]
+
+
+def about(contact):
+    return [{"role": "user", "content": f"Write to {contact}"}]
+
+
+@pytest.fixture
+def polite(stub, completion):
+    """A provider whose reply repeats the placeholder, in pieces that cut it in two."""
+    message = completion["choices"][0]["message"]
+    message["content"] = "I wrote to [EMAIL_1]."
+
+    async def stream(body):
+        await stub.chat_completion(body)
+        for text in ("I wrote", " to [EMA", "IL_1", "]."):
+            yield chunk({"content": text})
+        yield chunk({}, finish_reason="stop")
+
+    stub.stream_chat_completion = stream
+    return stub
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_private_data_stays_out_of_the_provider_and_the_cache(http, polite, stream):
+    async def reply_to(contact):
+        if stream:
+            state, events = await ask_for_stream(http, messages=about(contact))
+            return state, text_in(events)
+        state, response = await ask(http, messages=about(contact))
+        return state, response.json()["choices"][0]["message"]["content"]
+
+    assert await reply_to("ravi@example.com") == ("miss", "I wrote to ravi@example.com.")
+    assert polite.seen["messages"] == about("[EMAIL_1]")
+    [saved] = app.state.cache._redis.saved.values()
+    assert "I wrote to [EMAIL_1]." in saved
+    assert "ravi" not in saved
+
+    # The provider would get the same words again, so the saved reply fits this one too.
+    assert await reply_to("meera@example.com") == ("hit", "I wrote to meera@example.com.")
+    assert polite.calls == 1
+
+
+async def test_a_fallback_does_not_see_private_data_either(http, polite):
+    app.state.adapters["fake_down"] = down = StubAdapter()
+    down.result = ProviderError(ErrorKind.UNREACHABLE, "refused")
+    _, response = await ask(
+        http, model="fake-with-backup", messages=about("ravi@example.com or 98765 43210")
+    )
+    assert down.seen["messages"] == polite.seen["messages"] == about("[EMAIL_1] or [PHONE_1]")
+    assert response.json()["choices"][0]["message"]["content"] == "I wrote to ravi@example.com."
+    assert response.headers["x-switchboard-hidden"] == "2"
+
+
+async def test_hiding_can_be_turned_off(http, stub, monkeypatch):
+    monkeypatch.setattr(app.state.settings, "hide_private_data", False)
+    _, response = await ask(http, messages=about("ravi@example.com"))
+    assert stub.seen["messages"] == about("ravi@example.com")
+    assert "x-switchboard-hidden" not in response.headers

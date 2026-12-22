@@ -20,6 +20,7 @@ services:
       CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-3600}
       READ_TIMEOUT_SECONDS: ${READ_TIMEOUT_SECONDS:-30}
       TOTAL_TIMEOUT_SECONDS: ${TOTAL_TIMEOUT_SECONDS:-60}
+      HIDE_PRIVATE_DATA: ${HIDE_PRIVATE_DATA:-true}
     depends_on:
       fake-provider:
         condition: service_healthy
