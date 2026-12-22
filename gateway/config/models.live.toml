@@ -1,0 +1,10 @@
+# Real providers. Read only when PROVIDER_MODE is live, on top of models.toml.
+# Every request to a model in this file uses real quota.
+
+[providers.groq]
+kind = "groq"
+base_url = "https://api.groq.com/openai/v1"
+
+[models."gpt-oss-20b"]
+provider = "groq"
+provider_model = "openai/gpt-oss-20b"

@@ -1,14 +1,18 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from app.auth import require_api_key
 from app.errors import INVALID, GatewayError
 from app.schemas import ChatCompletionRequest
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_api_key)])
 
 
 @router.post("/v1/chat/completions")
 async def chat_completions(body: ChatCompletionRequest, request: Request) -> JSONResponse:
+    record = request.state.record  # becomes the request_logs row
+    record.set_requested_model(body.model)
+
     if body.stream:
         raise GatewayError(
             400, "Streaming is not supported yet", INVALID, "streaming_not_supported", "stream"
@@ -21,5 +25,10 @@ async def chat_completions(body: ChatCompletionRequest, request: Request) -> JSO
         )
 
     request.state.provider = alias.provider  # becomes the x-switchboard-provider header
+    record.provider = alias.provider
+    record.provider_model = alias.provider_model
+
     adapter = request.app.state.adapters[alias.provider]
-    return JSONResponse(await adapter.chat_completion(body.to_provider_body(alias.provider_model)))
+    completion = await adapter.chat_completion(body.to_provider_body(alias.provider_model))
+    record.set_usage(completion)
+    return JSONResponse(completion)

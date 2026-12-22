@@ -3,8 +3,17 @@ services:
     build: ./gateway
     ports:
       - "8000:8000"
+    environment: # the ${...} values come from .env
+      DATABASE_URL: postgresql://switchboard:switchboard@postgres:5432/switchboard
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?Copy .env.example to .env and set ADMIN_TOKEN}
+      PROVIDER_MODE: ${PROVIDER_MODE:-fake}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      READ_TIMEOUT_SECONDS: ${READ_TIMEOUT_SECONDS:-30}
+      TOTAL_TIMEOUT_SECONDS: ${TOTAL_TIMEOUT_SECONDS:-60}
     depends_on:
       fake-provider:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
@@ -21,3 +30,23 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  postgres:
+    image: postgres:17-alpine
+    environment: # for this computer only; the port below is not open to the network
+      POSTGRES_USER: switchboard
+      POSTGRES_PASSWORD: switchboard
+      POSTGRES_DB: switchboard
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # -h matters: during first setup Postgres answers locally before it is ready.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "switchboard"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:

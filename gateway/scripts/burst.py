@@ -1,9 +1,12 @@
 """Send many requests to the local gateway at once, and time /health meanwhile.
 
     uv run python scripts/burst.py fake-ok 10
+
+Set SWITCHBOARD_KEY to an issued key first. Runs only while the gateway is in fake mode.
 """
 
 import asyncio
+import os
 import sys
 import time
 from collections import Counter
@@ -29,7 +32,12 @@ async def time_health(client: httpx.AsyncClient) -> float:
 
 async def main(model: str, count: int) -> None:
     limits = httpx.Limits(max_connections=None)
-    async with httpx.AsyncClient(base_url=GATEWAY, timeout=60, limits=limits) as client:
+    headers = {"Authorization": f"Bearer {os.environ['SWITCHBOARD_KEY']}"}
+    async with httpx.AsyncClient(
+        base_url=GATEWAY, headers=headers, timeout=60, limits=limits
+    ) as client:
+        if (await client.get("/health")).json().get("provider_mode") != "fake":
+            sys.exit("Refusing to run: the gateway can reach real providers.")
         started = time.perf_counter()
         health = asyncio.create_task(time_health(client))
         results = await asyncio.gather(*(send(client, model) for _ in range(count)))

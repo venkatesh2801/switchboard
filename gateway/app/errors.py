@@ -1,11 +1,16 @@
 """Every error leaves the gateway in OpenAI's shape, so SDKs can parse it."""
 
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
+from app.db import DatabaseUnavailable
 from app.providers.base import ErrorKind, ProviderError
+
+logger = logging.getLogger("switchboard")
 
 INVALID = "invalid_request_error"
 API_ERROR = "api_error"
@@ -16,6 +21,7 @@ PROVIDER_ERRORS: dict[ErrorKind, tuple[int, str, str]] = {
     ErrorKind.RATE_LIMITED: (429, "rate_limit_error", "provider_rate_limited"),
     ErrorKind.TIMEOUT: (504, API_ERROR, "provider_timeout"),
     ErrorKind.UNREACHABLE: (502, API_ERROR, "provider_unreachable"),
+    ErrorKind.OVERLOADED: (503, API_ERROR, "gateway_overloaded"),
     ErrorKind.FAILED: (502, API_ERROR, "provider_error"),
 }
 
@@ -36,25 +42,35 @@ class GatewayError(Exception):
         self.body = {"message": message, "type": type_, "param": param, "code": code}
 
 
-def _respond(error: GatewayError, headers: dict[str, str] | None = None) -> JSONResponse:
+def _respond(
+    request: Request, error: GatewayError, headers: dict[str, str] | None = None
+) -> JSONResponse:
+    request.state.record.error_code = error.body["code"]
     return JSONResponse({"error": error.body}, status_code=error.status, headers=headers)
 
 
-async def on_gateway_error(_: Request, exc: GatewayError) -> JSONResponse:
-    return _respond(exc)
+async def on_gateway_error(request: Request, exc: GatewayError) -> JSONResponse:
+    return _respond(request, exc)
 
 
-async def on_provider_error(_: Request, exc: ProviderError) -> JSONResponse:
+async def on_provider_error(request: Request, exc: ProviderError) -> JSONResponse:
     status, type_, code = PROVIDER_ERRORS[exc.kind]
     if exc.kind is ErrorKind.AUTH_FAILED:
         # The provider's message may quote part of our key.
-        return _respond(GatewayError(status, "The provider rejected the gateway", type_, code))
+        message = "The provider rejected the gateway"
+        return _respond(request, GatewayError(status, message, type_, code))
     if exc.kind is ErrorKind.INVALID_REQUEST:
         code = exc.code or code
-    return _respond(GatewayError(status, exc.message, type_, code))
+    return _respond(request, GatewayError(status, exc.message, type_, code))
 
 
-async def on_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+async def on_database_error(request: Request, exc: DatabaseUnavailable) -> JSONResponse:
+    logger.error("Database unavailable: %s", exc)
+    message = "The gateway can't reach its database"
+    return _respond(request, GatewayError(503, message, API_ERROR, "database_unavailable"))
+
+
+async def on_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     first = exc.errors()[0]
     param = None
     message = first["msg"]
@@ -64,23 +80,24 @@ async def on_validation_error(_: Request, exc: RequestValidationError) -> JSONRe
         param = ".".join(str(part) for part in first["loc"] if part != "body") or None
         if param:
             message = f"{param}: {message}"
-    return _respond(GatewayError(400, message, INVALID, "invalid_request", param))
+    return _respond(request, GatewayError(400, message, INVALID, "invalid_request", param))
 
 
-async def on_http_error(_: Request, exc: HTTPException) -> JSONResponse:
-    return _respond(GatewayError(exc.status_code, str(exc.detail), INVALID))
+async def on_http_error(request: Request, exc: HTTPException) -> JSONResponse:
+    return _respond(request, GatewayError(exc.status_code, str(exc.detail), INVALID))
 
 
 async def on_unexpected_error(request: Request, _: Exception) -> JSONResponse:
     # The traceback goes to the server log. The client gets only the request id.
     # This runs outside RequestIdMiddleware, so it adds the header itself.
     error = GatewayError(500, "Internal gateway error", API_ERROR, "internal_error")
-    return _respond(error, {"x-request-id": request.state.request_id})
+    return _respond(request, error, {"x-request-id": request.state.request_id})
 
 
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(GatewayError, on_gateway_error)
     app.add_exception_handler(ProviderError, on_provider_error)
+    app.add_exception_handler(DatabaseUnavailable, on_database_error)
     app.add_exception_handler(RequestValidationError, on_validation_error)
     app.add_exception_handler(HTTPException, on_http_error)
     app.add_exception_handler(Exception, on_unexpected_error)

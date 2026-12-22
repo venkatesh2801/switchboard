@@ -1,7 +1,30 @@
+from enum import StrEnum
 from pathlib import Path
 
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings
 
 
+class ProviderMode(StrEnum):
+    FAKE = "fake"  # only local addresses are allowed, so nothing can spend real quota
+    LIVE = "live"  # real providers are added
+
+
 class Settings(BaseSettings):
+    """Read from environment variables with the same names, in capitals."""
+
+    database_url: SecretStr
+    admin_token: SecretStr = Field(min_length=16)
+
+    provider_mode: ProviderMode = ProviderMode.FAKE
     models_file: Path = Path("config/models.toml")
+    live_models_file: Path = Path("config/models.live.toml")  # added only in live mode
+    groq_api_key: SecretStr = SecretStr("")
+
+    connect_timeout_seconds: float = Field(default=2, gt=0)  # opening the connection
+    read_timeout_seconds: float = Field(default=30, gt=0)  # silence between two pieces of data
+    total_timeout_seconds: float = Field(default=60, gt=0)  # the whole provider call
+    pool_timeout_seconds: float = Field(default=2, gt=0)  # waiting for one of our own connections
+    max_provider_connections: int = Field(default=100, gt=0)
+
+    db_pool_size: int = Field(default=5, gt=0)  # Neon's free tier allows few connections

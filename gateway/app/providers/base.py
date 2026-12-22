@@ -8,6 +8,7 @@ class ErrorKind(StrEnum):
     RATE_LIMITED = "rate_limited"
     TIMEOUT = "timeout"
     UNREACHABLE = "unreachable"  # no connection was made
+    OVERLOADED = "overloaded"  # the gateway had no free connection; the provider was not asked
     FAILED = "failed"  # any other failure, including a reply we can't use
 
 

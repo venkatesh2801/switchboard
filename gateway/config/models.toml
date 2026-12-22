@@ -1,10 +1,14 @@
 # Which names clients may ask for, and which provider answers each one.
 # Outside Docker, use localhost in place of fake-provider.
+# Only the fake provider belongs here: unless PROVIDER_MODE is live, the gateway refuses to
+# start if an address in this file is not local. Real providers go in models.live.toml.
 
 [providers.fake]
+kind = "fake"
 base_url = "http://fake-provider:9000/v1"
 
 [providers.fake_down]
+kind = "fake"
 base_url = "http://fake-provider:9999/v1" # nothing listens here
 
 [models."fake-ok"]
