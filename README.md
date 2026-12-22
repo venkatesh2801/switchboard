@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: a dashboard, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
+Built so far: a dashboard, Prometheus metrics, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
 
 ## Start
 
@@ -24,6 +24,7 @@ This also starts Postgres and Redis, and brings the tables up to date. The dashb
 | `DELETE /admin/keys/{id}` | `ADMIN_TOKEN` | Revokes a key |
 | `GET /admin/providers` | `ADMIN_TOKEN` | Says which providers are paused for failing too often |
 | `GET /admin/usage?period=7d&time_zone=Asia/Kolkata` | `ADMIN_TOKEN` | The dashboard's numbers for the last `24h`, `7d`, `30d` or `90d` |
+| `GET /metrics` | `ADMIN_TOKEN` | Counters for Prometheus |
 | `GET /health` | none | Says the process is up, and the provider mode |
 
 Send the key as `Authorization: Bearer <key>`. The OpenAI SDK does this for you.
@@ -89,6 +90,35 @@ Usage, cost, failures and speed for each key, model and provider, and who answer
 - A request with an unknown price or token count adds nothing to the cost.
 
 The code is in `dashboard/` (React, TypeScript, Vite). To work on it, start the gateway as above, then run `npm install` and `npm run dev` in that folder.
+
+## Metrics
+
+`GET /metrics` gives the gateway's counters in the format of [Prometheus](https://prometheus.io), a tool that reads them every few seconds, draws graphs and can send alerts. To run Prometheus next to the gateway:
+
+    docker compose --profile monitoring up --build --wait
+
+It is then at http://localhost:9090. To stop only Prometheus: `docker compose stop prometheus`.
+
+| Metric | Says |
+| --- | --- |
+| `switchboard_requests_total` | Requests by model, provider and result: `ok`, `cached` or an error code |
+| `switchboard_requests_in_progress` | Requests being answered right now |
+| `switchboard_reply_seconds` | Time until the whole reply was sent, as a histogram |
+| `switchboard_first_token_seconds` | Time until the first words of a streamed reply, as a histogram |
+| `switchboard_tokens_total` | Tokens by model, provider and direction: `input` or `output` |
+| `switchboard_provider_calls_total` | Calls to each provider by result, with the failures that a retry or a fallback made good |
+| `switchboard_provider_paused` | 1 from the moment the circuit breaker pauses the provider until it answers again |
+
+Memory, CPU time and open connections of the process are there too. Two queries to start with:
+
+    sum by (result) (rate(switchboard_requests_total[1m]))
+    histogram_quantile(0.95, sum by (le, provider) (rate(switchboard_reply_seconds_bucket[5m])))
+
+The first is the number of requests per second for each result. The second is the time in which 95% of the replies are done.
+
+- The counters are in memory. They start again at 0 with the gateway, and several gateways would each have their own. The dashboard reads the database, so it keeps everything.
+- API keys and costs are only on the dashboard.
+- Whoever runs Prometheus has your `ADMIN_TOKEN`, so only give it to one you trust.
 
 ## Fake and live mode
 

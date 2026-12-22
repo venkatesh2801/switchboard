@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: switchboard
+    authorization:
+      credentials_file: /run/secrets/admin-token # ADMIN_TOKEN, put there by compose.yaml
+    static_configs:
+      - targets: ["gateway:8000"]
