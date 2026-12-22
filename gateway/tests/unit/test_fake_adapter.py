@@ -46,7 +46,7 @@ async def test_sends_the_request_and_returns_the_reply(completion):
     [
         pytest.param(replies(400, json={}), ErrorKind.INVALID_REQUEST, id="400"),
         pytest.param(replies(401, json={}), ErrorKind.AUTH_FAILED, id="401"),
-        pytest.param(replies(404, json={}), ErrorKind.FAILED, id="404"),
+        pytest.param(replies(404, json={}), ErrorKind.MODEL_MISSING, id="404"),
         pytest.param(replies(429, json={}), ErrorKind.RATE_LIMITED, id="429"),
         pytest.param(replies(500, text="oops"), ErrorKind.FAILED, id="500"),
         pytest.param(replies(200, text="<html>"), ErrorKind.FAILED, id="not-json"),
@@ -82,6 +82,18 @@ async def test_says_if_a_failed_call_may_have_cost_money(handler, may_have_cost)
     with pytest.raises(ProviderError) as caught:
         await call(handler)
     assert caught.value.may_have_cost is may_have_cost
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [("1", 1), ("0.5", 0.5), (None, None), ("Wed, 21 Oct 2026 07:28:00 GMT", None)]
+    + [("-1", None), ("nan", None), ("inf", None)],
+)
+async def test_reads_how_long_the_provider_wants_us_to_wait(header, expected):
+    headers = {"retry-after": header} if header else {}
+    with pytest.raises(ProviderError) as caught:
+        await call(replies(429, json={}, headers=headers))
+    assert caught.value.retry_after == expected
 
 
 async def test_keeps_the_providers_message_and_code():

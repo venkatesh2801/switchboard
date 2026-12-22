@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: API keys with a rate limit and a monthly budget, a reply cache, request logging, timeouts, a fake provider and Groq. There is no retrying or fallback yet.
+Built so far: API keys with a rate limit and a monthly budget, a reply cache, request logging, timeouts, a fake provider and Groq. There is no streaming yet.
 
 ## Start
 
@@ -16,7 +16,7 @@ This also starts Postgres and Redis, and brings the tables up to date.
 
 | Call | Key | Does |
 | --- | --- | --- |
-| `POST /v1/chat/completions` | issued key | Asks a model. No streaming yet |
+| `POST /v1/chat/completions` | issued key | Asks a model. |
 | `GET /v1/models` | issued key | Lists the model names you can use |
 | `POST /admin/keys` with `{"name": "..."}` | `ADMIN_TOKEN` | Creates a key and shows it once |
 | `GET /admin/keys` | `ADMIN_TOKEN` | Lists keys with their limits and spending, without the keys themselves |
@@ -45,6 +45,16 @@ When a key sends exactly the same request again within an hour, it gets the save
 - The `x-switchboard-cache` reply header says `hit`, `miss` or `bypass`.
 - Send `Cache-Control: no-cache` to get a new reply, for example for a "try again" button. `no-store` also keeps the reply out of the cache.
 - `CACHE_TTL_SECONDS` in `.env` changes the hour. `0` turns the cache off.
+
+## Retries and fallback
+
+- A short failure, such as an error 500 or a refused connection, is tried again on the same provider, up to `MAX_RETRIES` extra times (2 by default). The wait grows each time and is partly random. If the provider asks for a wait of up to 2 seconds, the gateway waits that long.
+- If that fails, or after a timeout, the gateway asks the next model in the alias's `fallbacks` list in `gateway/config/models.toml`.
+- A request the provider calls invalid does neither.
+- The `x-switchboard-provider` reply header names the provider that answered. Replies from a fallback are not cached.
+- With a budget, each try needs its own hold. If the budget has no room for another try, the gateway stops and returns the provider's error.
+
+`request_logs` has one row per request. `request_attempts` has one row per provider call, including the failed ones that a retry hid.
 
 ## Fake and live mode
 

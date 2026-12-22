@@ -12,7 +12,7 @@ import pytest
 
 from app.db import DatabaseUnavailable, open_database
 from app.keys import KeyStore, hash_key
-from app.request_log import RequestLogWriter, RequestRecord
+from app.request_log import Attempt, RequestLogWriter, RequestRecord
 
 pytestmark = pytest.mark.db
 
@@ -110,6 +110,24 @@ async def test_a_new_price_applies_only_once_it_has_started(db):
         db, provider="fake", provider_model="fake-ok", prompt_tokens=1, completion_tokens=1
     )
     assert row["cost_usd"] == Decimal("0.000006")
+
+
+async def test_every_attempt_is_logged_in_order(db):
+    attempts = [
+        Attempt("fake_down", "fake-ok", "provider_unreachable", 3),
+        Attempt("fake", "fake-ok", None, 40),
+    ]
+    row = await write(db, provider="fake", retry_count=0, fell_back=True, attempts=attempts)
+    assert (row["fell_back"], row["retry_count"]) == (True, 0)
+    rows = await db.fetch(
+        "SELECT attempt, provider, provider_model, error_code, latency_ms FROM request_attempts "
+        "WHERE request_id = $1 ORDER BY attempt",
+        row["request_id"],
+    )
+    assert [tuple(r) for r in rows] == [
+        (1, "fake_down", "fake-ok", "provider_unreachable", 3),
+        (2, "fake", "fake-ok", None, 40),
+    ]
 
 
 async def test_a_failed_write_does_not_raise(db, caplog):

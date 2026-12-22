@@ -1,7 +1,7 @@
 """The gateway's HTTP surface, driven by the real OpenAI SDK with a stub adapter."""
 
 from contextlib import asynccontextmanager
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import httpx2  # the OpenAI SDK's client library, a separate package from httpx
 import openai
@@ -111,6 +111,7 @@ async def stub(completion, monkeypatch):
 
     monkeypatch.setattr("app.main.open_database", nothing)
     monkeypatch.setattr("app.main.open_redis", nothing)
+    monkeypatch.setattr("app.attempts.sleep", AsyncMock())
     monkeypatch.setenv("DATABASE_URL", "unused")
     monkeypatch.setenv("REDIS_URL", "unused")
     monkeypatch.setenv("ADMIN_TOKEN", "an-admin-token-for-tests")
@@ -351,7 +352,7 @@ async def test_a_success_is_settled_with_its_real_tokens(sdk):
 
 @pytest.mark.parametrize(("may_have_cost", "tokens"), [(False, 0), (True, None)])
 async def test_a_failure_is_settled_too(http, stub, may_have_cost, tokens):
-    stub.result = ProviderError(ErrorKind.FAILED, "it broke", may_have_cost=may_have_cost)
+    stub.result = ProviderError(ErrorKind.TIMEOUT, "slow", may_have_cost=may_have_cost)
     await http.post("/v1/chat/completions", json={"model": "fake-ok", "messages": MESSAGES})
     assert app.state.budgets.settled == [("the hold", tokens, tokens)]
 
@@ -452,3 +453,30 @@ async def test_the_cache_can_be_turned_off(http, stub):
     app.state.cache = ResponseCache(StubRedis(), ttl_seconds=0)
     assert [(await ask(http))[0] for _ in range(2)] == ["bypass", "bypass"]
     assert stub.calls == 2
+
+
+async def test_a_fallback_reply_is_marked_and_not_saved(http, stub):
+    app.state.adapters["fake_down"] = down = StubAdapter()
+    down.result = ProviderError(ErrorKind.UNREACHABLE, "refused")
+    for _ in range(2):
+        state, response = await ask(http, model="fake-with-backup")
+        assert (state, response.status_code) == ("miss", 200)
+        assert response.headers["x-switchboard-provider"] == "fake"
+    record = app.state.request_log.records[0]
+    assert (record.provider, record.fell_back, record.retry_count) == ("fake", True, 2)
+    assert [a.error_code for a in record.attempts] == ["provider_unreachable"] * 3 + [None]
+
+
+@pytest.mark.parametrize(
+    ("kind", "retry_after", "calls"),
+    [(ErrorKind.FAILED, None, 3), (ErrorKind.TIMEOUT, None, 1), (ErrorKind.RATE_LIMITED, 30, 1)],
+)
+async def test_the_sdk_does_not_multiply_our_retries(http, stub, kind, retry_after, calls):
+    stub.result = ProviderError(kind, "it broke", retry_after=retry_after)
+    _, response = await ask(http)
+    assert stub.calls == calls
+    if kind is ErrorKind.RATE_LIMITED:  # here waiting does help, so the client may do it
+        assert response.headers["retry-after"] == "30"
+        assert "x-should-retry" not in response.headers
+    else:
+        assert response.headers["x-should-retry"] == "false"

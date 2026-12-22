@@ -2,6 +2,7 @@
 
 import os
 import re
+import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
@@ -127,6 +128,20 @@ def test_a_repeated_question_is_answered_from_the_cache_for_free(admin):
     [row] = [row for row in admin.get("/admin/keys").json() if row["id"] == created["id"]]
     admin.delete(path)
     assert row["spent_usd"] == "0.00004200"  # two paid replies, not three
+
+
+def test_a_short_failure_is_hidden_by_retries(client):
+    words = [{"role": "user", "content": f"flaky {uuid.uuid4()}"}]
+    raw = client.chat.completions.with_raw_response.create(model="fake-flaky", messages=words)
+    assert raw.parse().choices[0].message.content
+
+
+def test_a_provider_that_is_down_is_replaced(client):
+    raw = client.chat.completions.with_raw_response.create(
+        model="fake-with-backup", messages=MESSAGES
+    )
+    assert raw.parse().choices[0].message.content
+    assert raw.headers["x-switchboard-provider"] == "fake"
 
 
 def test_openai_sdk_with_only_base_url_and_key_changed(client):

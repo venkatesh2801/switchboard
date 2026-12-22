@@ -27,6 +27,25 @@ def test_an_alias_to_a_missing_provider_stops_startup(tmp_path):
         load_catalog(path)
 
 
+def test_targets_are_the_alias_and_its_own_fallbacks():
+    catalog = catalog_for(settings())
+    names = [(t.provider, t.provider_model) for t in catalog.targets("fake-with-backup")]
+    assert names == [("fake_down", "fake-ok"), ("fake", "fake-ok")]
+    assert len(catalog.targets("fake-ok")) == 1
+    assert catalog.targets("typo") == []
+
+
+@pytest.mark.parametrize("fallback", ["a", "typo"])
+def test_an_impossible_fallback_stops_startup(tmp_path, fallback):
+    path = tmp_path / "models.toml"
+    path.write_text(
+        '[providers.p]\nkind = "fake"\nbase_url = "http://localhost"\n[models.a]\nprovider = "p"\n'
+        f'provider_model = "x"\nmax_output_tokens = 1\nfallbacks = ["{fallback}"]\n'
+    )
+    with pytest.raises(ValueError, match="can't fall back"):
+        load_catalog(path)
+
+
 def test_fake_mode_has_no_real_provider():
     catalog = catalog_for(settings())
     assert {provider.kind for provider in catalog.providers.values()} == {"fake"}
