@@ -8,6 +8,7 @@ import openai
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from app.cache import ResponseCache
 from app.db import DatabaseUnavailable
 from app.errors import GatewayError
 from app.keys import ApiKey
@@ -23,9 +24,11 @@ class StubAdapter:
     def __init__(self):
         self.result = None
         self.seen = None
+        self.calls = 0
 
     async def chat_completion(self, body):
         self.seen = body
+        self.calls += 1
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
@@ -57,6 +60,22 @@ class StubRateLimiter:
         if self.used > limit:
             return Decision(allowed=False, remaining=0, retry_after_seconds=41.2)
         return Decision(allowed=True, remaining=limit - self.used, retry_after_seconds=0)
+
+
+class StubRedis:
+    def __init__(self):
+        self.saved = {}
+        self.broken = False
+
+    async def get(self, key):
+        if self.broken:
+            raise RedisConnectionError("refused")
+        return self.saved.get(key)
+
+    async def set(self, key, value, ex):
+        if self.broken:
+            raise RedisConnectionError("refused")
+        self.saved[key] = value
 
 
 class StubBudgets:
@@ -98,6 +117,7 @@ async def stub(completion, monkeypatch):
     async with app.router.lifespan_context(app):
         app.state.keys = StubKeys()
         app.state.budgets = StubBudgets()
+        app.state.cache = ResponseCache(StubRedis(), ttl_seconds=60)
         app.state.rate_limiter = StubRateLimiter()
         app.state.request_log = StubRequestLog()
         adapter = StubAdapter()
@@ -365,3 +385,70 @@ async def test_a_wrong_key_change_is_refused(http, change):
         headers={"Authorization": "Bearer an-admin-token-for-tests"},
     )
     assert response.status_code == 400
+
+
+async def ask(http, headers=None, **fields):
+    response = await http.post(
+        "/v1/chat/completions",
+        json={"model": "fake-ok", "messages": MESSAGES} | fields,
+        headers=headers or {},
+    )
+    return response.headers["x-switchboard-cache"], response
+
+
+async def test_a_repeated_question_does_not_reach_the_provider(http, stub):
+    first, original = await ask(http)
+    second, repeated = await ask(http, stream=False)
+    assert (first, second, stub.calls) == ("miss", "hit", 1)
+    assert repeated.json() == original.json()
+    assert repeated.headers["x-switchboard-provider"] == "fake"
+    assert len(app.state.budgets.settled) == 1  # the hit needs no budget
+    assert [record.cache_hit for record in app.state.request_log.records] == [False, True]
+
+
+async def test_an_empty_budget_can_still_use_saved_replies(http):
+    await ask(http)
+    app.state.budgets.refusal = GatewayError(429, "no", "insufficient_quota", "budget_exceeded")
+    assert (await ask(http))[0] == "hit"
+
+
+async def test_another_key_does_not_see_the_saved_reply(http, stub):
+    await ask(http)
+    state, _ = await ask(http, headers={"Authorization": "Bearer limited-key"})
+    assert (state, stub.calls) == ("miss", 2)
+
+
+async def test_no_cache_asks_again_and_saves_the_new_reply(http, stub, completion):
+    await ask(http)
+    stub.result = completion | {"id": "chatcmpl-newer"}
+    state, response = await ask(http, headers={"Cache-Control": "no-cache"})
+    assert (state, response.json()["id"]) == ("bypass", "chatcmpl-newer")
+    state, response = await ask(http)
+    assert (state, response.json()["id"]) == ("hit", "chatcmpl-newer")
+
+
+async def test_no_store_saves_nothing(http):
+    assert (await ask(http, headers={"Cache-Control": "no-store"}))[0] == "bypass"
+    assert (await ask(http))[0] == "miss"
+
+
+async def test_errors_are_not_saved(http, stub, completion):
+    stub.result = ProviderError(ErrorKind.FAILED, "it broke")
+    assert (await ask(http))[1].status_code == 502
+    stub.result = completion
+    state, response = await ask(http)
+    assert (state, response.status_code) == ("miss", 200)
+
+
+async def test_redis_down_only_means_no_cache(http, stub):
+    app.state.cache._redis.broken = True
+    for _ in range(2):
+        state, response = await ask(http)
+        assert (state, response.status_code) == ("miss", 200)
+    assert stub.calls == 2
+
+
+async def test_the_cache_can_be_turned_off(http, stub):
+    app.state.cache = ResponseCache(StubRedis(), ttl_seconds=0)
+    assert [(await ask(http))[0] for _ in range(2)] == ["bypass", "bypass"]
+    assert stub.calls == 2

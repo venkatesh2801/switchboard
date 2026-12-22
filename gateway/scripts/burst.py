@@ -32,7 +32,10 @@ async def time_health(client: httpx.AsyncClient) -> float:
 
 async def main(model: str, count: int) -> None:
     limits = httpx.Limits(max_connections=None)
-    headers = {"Authorization": f"Bearer {os.environ['SWITCHBOARD_KEY']}"}
+    headers = {
+        "Authorization": f"Bearer {os.environ['SWITCHBOARD_KEY']}",
+        "Cache-Control": "no-cache",
+    }
     async with httpx.AsyncClient(
         base_url=GATEWAY, headers=headers, timeout=60, limits=limits
     ) as client:

@@ -80,6 +80,18 @@ async def test_a_logged_request_has_its_exact_cost(db):
     assert (row["cache_hit"], row["retry_count"], row["fell_back"]) == (False, 0, False)
 
 
+async def test_a_cache_hit_costs_nothing(db):
+    row = await write(
+        db,
+        provider="fake",
+        provider_model="fake-ok",
+        prompt_tokens=5,
+        completion_tokens=10,
+        cache_hit=True,
+    )
+    assert (row["cache_hit"], row["cost_usd"], row["completion_tokens"]) == (True, 0, 10)
+
+
 async def test_an_unknown_cost_is_null_not_zero(db):
     tokens = {"prompt_tokens": 5, "completion_tokens": 10}
     no_price = await write(db, provider="fake", provider_model="unpriced", **tokens)

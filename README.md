@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: API keys with a rate limit and a monthly budget, request logging, timeouts, a fake provider and Groq. There is no caching, retrying or fallback yet.
+Built so far: API keys with a rate limit and a monthly budget, a reply cache, request logging, timeouts, a fake provider and Groq. There is no retrying or fallback yet.
 
 ## Start
 
@@ -37,6 +37,14 @@ A budget is in US dollars per calendar month, in UTC. The real cost is known onl
 - Set `max_completion_tokens` in your requests. Without it, the hold assumes the model's longest possible reply, and a small budget will refuse the request.
 - If a call times out or breaks halfway, the provider may still charge for it, so the whole hold is counted as spent. The same is true if the gateway stops in the middle of a call.
 - Costs come from the `model_prices` table. A key with a budget can't use a model that has no price there.
+
+## Cache
+
+When a key sends exactly the same request again within an hour, it gets the saved reply, for free. It still counts towards the rate limit. Keys never share replies. Errors, and replies that were cut short, are not saved.
+
+- The `x-switchboard-cache` reply header says `hit`, `miss` or `bypass`.
+- Send `Cache-Control: no-cache` to get a new reply, for example for a "try again" button. `no-store` also keeps the reply out of the cache.
+- `CACHE_TTL_SECONDS` in `.env` changes the hour. `0` turns the cache off.
 
 ## Fake and live mode
 

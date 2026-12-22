@@ -39,7 +39,13 @@ def key(admin):
 
 
 def sdk(key):
-    return openai.OpenAI(base_url=f"{GATEWAY}/v1", api_key=key, max_retries=0)
+    """A client that skips the cache, because these tests send the same words many times."""
+    return openai.OpenAI(
+        base_url=f"{GATEWAY}/v1",
+        api_key=key,
+        max_retries=0,
+        default_headers={"Cache-Control": "no-cache"},
+    )
 
 
 @pytest.fixture
@@ -99,6 +105,28 @@ def test_a_burst_never_passes_the_budget(admin):
     assert Decimal(row["spent_usd"]) == results["ok"] * Decimal("0.000021")
     assert Decimal(row["spent_usd"]) <= Decimal("0.001")
     assert row["held_usd"] == "0.00000000"
+
+
+def test_a_repeated_question_is_answered_from_the_cache_for_free(admin):
+    created = admin.post("/admin/keys", json={"name": "e2e cache"}).json()
+    path = f"/admin/keys/{created['id']}"
+    admin.patch(path, json={"budget_usd": 1})
+    client = openai.OpenAI(base_url=f"{GATEWAY}/v1", api_key=created["key"], max_retries=0)
+
+    def ask(model="fake-slow-first-token"):
+        raw = client.chat.completions.with_raw_response.create(model=model, messages=MESSAGES)
+        return raw.headers["x-switchboard-cache"], raw.parse().id, raw.elapsed.total_seconds()
+
+    first, first_id, slow = ask()
+    second, second_id, fast = ask()
+    assert (first, second) == ("miss", "hit")
+    assert first_id == second_id
+    assert slow >= 3
+    assert fast < 1
+    assert ask(model="fake-ok")[0] == "miss"  # a different model is a different question
+    [row] = [row for row in admin.get("/admin/keys").json() if row["id"] == created["id"]]
+    admin.delete(path)
+    assert row["spent_usd"] == "0.00004200"  # two paid replies, not three
 
 
 def test_openai_sdk_with_only_base_url_and_key_changed(client):
