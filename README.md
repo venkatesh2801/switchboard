@@ -1,5 +1,7 @@
 # Switchboard
 
+[![CI](https://github.com/venkatesh2801/switchboard/actions/workflows/ci.yml/badge.svg)](https://github.com/venkatesh2801/switchboard/actions/workflows/ci.yml)
+
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
 Built so far: a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
@@ -146,6 +148,8 @@ From `gateway/`:
 From `dashboard/`, after `npm install`:
 
     npm test
+
+After every push, GitHub runs all of these, and the tests of the fake provider (`.github/workflows/ci.yml`). It uses the fake provider only, so it needs no provider keys.
 
 ## Load tests
 
