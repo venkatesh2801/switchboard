@@ -1,48 +1,69 @@
-"""Writes one request_logs row per chat request, and one request_attempts row per call, after the reply has gone out.
+"""Writes one request_logs row per chat request, and one request_attempts row per call.
 
-The client never waits for Postgres. The cost is that a crash can lose the last few rows,
-so this table is not safe to enforce a budget from. Prompts and replies are never stored.
+This happens after the reply has gone out, so the client never waits for Postgres. The cost is
+that a crash can lose the last few rows, so this table is not safe to enforce a budget from.
+Prompts and replies are never stored.
 """
 
 import asyncio
+import json
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.db import Database
+from app.db import Database, DatabaseUnavailable
 
 logger = logging.getLogger("switchboard")
 
 LOGGED_PATH = "/v1/chat/completions"
+MOST_ROWS = 500  # in one write
+MOST_WAITING = 10_000  # a few megabytes
+RETRY_SECONDS = 1
 DRAIN_SECONDS = 10
 
-# The cost uses the newest price that has started. No price or no token count gives null,
+# Many rows in one statement. A write that is tried again skips the rows that did arrive.
+#
+# The cost uses the newest price that had started. No price or no token count gives null,
 # which means "unknown", not "free". A cache hit is free, and its tokens show what it saved.
 INSERT = """
     INSERT INTO request_logs (
-        request_id, api_key_id, requested_model, provider, provider_model, status_code,
+        request_id, created_at, api_key_id, requested_model, provider, provider_model, status_code,
         error_code, prompt_tokens, completion_tokens, latency_ms, cache_hit, retry_count,
         fell_back, first_token_ms, cost_usd
-    ) VALUES (
-        $1, $2, $3, $4::text, $5::text, $6, $7, $8::integer, $9::integer, $10, $11::boolean, $12,
-        $13, $14,
-        CASE WHEN $11::boolean THEN 0 ELSE (
-            SELECT ($8::integer * input_usd_per_mtok + $9::integer * output_usd_per_mtok) / 1000000
-            FROM model_prices
-            WHERE provider = $4::text AND provider_model = $5::text AND effective_from <= now()
-            ORDER BY effective_from DESC
-            LIMIT 1
-        ) END
     )
+    SELECT r.*, CASE WHEN cache_hit THEN 0 ELSE (
+        SELECT (prompt_tokens * input_usd_per_mtok + completion_tokens * output_usd_per_mtok)
+            / 1000000
+        FROM model_prices AS p
+        WHERE p.provider = r.provider AND p.provider_model = r.provider_model
+            AND effective_from <= r.created_at
+        ORDER BY effective_from DESC
+        LIMIT 1
+    ) END
+    FROM jsonb_to_recordset($1::jsonb) AS r (
+        request_id uuid, created_at timestamptz, api_key_id bigint, requested_model text,
+        provider text, provider_model text, status_code smallint, error_code text,
+        prompt_tokens integer, completion_tokens integer, latency_ms integer, cache_hit boolean,
+        retry_count smallint, fell_back boolean, first_token_ms integer
+    )
+    ON CONFLICT (request_id) DO NOTHING
 """
 
 INSERT_ATTEMPTS = """
     INSERT INTO request_attempts
-        (request_id, provider, provider_model, error_code, latency_ms, attempt)
-    SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[], $5::integer[]) WITH ORDINALITY
+        (request_id, attempt, created_at, provider, provider_model, error_code, latency_ms)
+    SELECT request_id, number, created_at, a.provider, a.provider_model, a.error_code, a.latency_ms
+    FROM jsonb_to_recordset($1::jsonb) AS r (
+        request_id uuid, created_at timestamptz, attempts jsonb
+    ),
+    ROWS FROM (jsonb_to_recordset(attempts) AS (
+        provider text, provider_model text, error_code text, latency_ms integer
+    )) WITH ORDINALITY AS a (provider, provider_model, error_code, latency_ms, number)
+    ON CONFLICT DO NOTHING
 """
 
 
@@ -61,6 +82,7 @@ class RequestRecord:
     """What is known about a request so far. Each step fills in its part."""
 
     request_id: str
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     api_key_id: int | None = None
     requested_model: str | None = None
     provider: str | None = None
@@ -93,52 +115,53 @@ def _count(value: Any) -> int | None:
 
 
 class RequestLogWriter:
+    """Needs only one database connection, however busy the gateway is.
+
+    While one write is on its way, new rows collect, and the next write takes them all.
+    """
+
     def __init__(self, db: Database) -> None:
         self._db = db
-        # asyncio keeps only a weak reference to a task, so hold them here until they finish.
-        self._tasks: set[asyncio.Task[None]] = set()
+        self._waiting: list[RequestRecord] = []
+        self._task: asyncio.Task[None] | None = None
 
     def write_soon(self, record: RequestRecord) -> None:
-        task = asyncio.create_task(self._write(record))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        if len(self._waiting) >= MOST_WAITING:
+            logger.error("Lost the log of request %s: too many are waiting", record.request_id)
+            return
+        self._waiting.append(record)
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._write_all())
 
-    async def _write(self, record: RequestRecord) -> None:
-        try:
-            await self._db.execute(
-                INSERT,
-                record.request_id,
-                record.api_key_id,
-                record.requested_model,
-                record.provider,
-                record.provider_model,
-                record.status_code,
-                record.error_code,
-                record.prompt_tokens,
-                record.completion_tokens,
-                record.latency_ms,
-                record.cache_hit,
-                record.retry_count,
-                record.fell_back,
-                record.first_token_ms,
-            )
-            if record.attempts:
-                await self._db.execute(
-                    INSERT_ATTEMPTS,
-                    record.request_id,
-                    [attempt.provider for attempt in record.attempts],
-                    [attempt.provider_model for attempt in record.attempts],
-                    [attempt.error_code for attempt in record.attempts],
-                    [attempt.latency_ms for attempt in record.attempts],
-                )
-        except Exception:
-            # The client already has its reply, so there is nobody to tell but the server log.
-            logger.exception("Could not write the request log")
+    async def _write_all(self) -> None:
+        while self._waiting:
+            records = self._waiting[:MOST_ROWS]
+            try:
+                await self._write(records)
+            except DatabaseUnavailable as exc:
+                logger.error("Could not write the request log, will try again: %s", exc)
+                await asyncio.sleep(RETRY_SECONDS)
+                continue
+            except Exception:
+                logger.exception("Could not write %d log rows at once", len(records))
+                # Perhaps Postgres refuses one of them. That must not take the others with it.
+                for record in records:
+                    try:
+                        await self._write([record])
+                    except Exception:
+                        logger.exception("Lost the log of request %s", record.request_id)
+            del self._waiting[: len(records)]
+
+    async def _write(self, records: list[RequestRecord]) -> None:
+        rows = json.dumps([asdict(record) for record in records], default=str)
+        await self._db.execute(INSERT, rows)
+        if any(record.attempts for record in records):
+            await self._db.execute(INSERT_ATTEMPTS, rows)
 
     async def drain(self) -> None:
         """Finish the waiting writes at shutdown."""
-        if self._tasks:
-            await asyncio.wait(self._tasks, timeout=DRAIN_SECONDS)
+        if self._task:
+            await asyncio.wait([self._task], timeout=DRAIN_SECONDS)
 
 
 def is_logged(scope: Scope) -> bool:

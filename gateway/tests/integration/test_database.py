@@ -10,6 +10,7 @@ from decimal import Decimal
 
 import pytest
 
+from app import request_log
 from app.db import DatabaseUnavailable, open_database
 from app.keys import KeyStore, hash_key
 from app.request_log import Attempt, RequestLogWriter, RequestRecord
@@ -132,7 +133,7 @@ async def test_every_attempt_is_logged_in_order(db):
 
 async def test_a_failed_write_does_not_raise(db, caplog):
     assert await write(db, api_key_id=999) is None  # no such key
-    assert "Could not write the request log" in caplog.text
+    assert "Lost the log of request" in caplog.text
 
 
 async def test_a_busy_pool_gives_up_instead_of_hanging(url, monkeypatch):
@@ -148,3 +149,67 @@ async def test_a_busy_pool_gives_up_instead_of_hanging(url, monkeypatch):
 async def test_migrations_can_be_undone(url, alembic):
     alembic(url, "downgrade", "base")
     alembic(url, "upgrade", "head")
+
+
+class UnsteadyDatabase:
+    """Real Postgres, but the first writes fail."""
+
+    def __init__(self, db, failures):
+        self.db = db
+        self.failures = failures
+        self.writes = 0
+
+    async def execute(self, *args):
+        self.writes += 1
+        if self.failures:
+            raise self.failures.pop(0)
+        await self.db.execute(*args)
+
+
+def write_many(db, count):
+    log = RequestLogWriter(db)
+    for _ in range(count):
+        attempts = [Attempt("groq", "m", "provider_error", 5), Attempt("fake", "fake-ok", None, 7)]
+        record = RequestRecord(request_id=str(uuid.uuid4()), attempts=attempts)
+        log.write_soon(record)
+    return log
+
+
+async def count_rows(db):
+    return [
+        (await db.fetchrow(f"SELECT count(*) FROM {table}"))["count"]
+        for table in ("request_logs", "request_attempts")
+    ]
+
+
+async def test_a_busy_gateway_writes_many_rows_at_once(db, monkeypatch):
+    monkeypatch.setattr(request_log, "MOST_ROWS", 40)
+    counting = UnsteadyDatabase(db, [])
+    await write_many(counting, 100).drain()
+    assert await count_rows(db) == [100, 200]
+    assert counting.writes == 6  # 40, 40 and 20 rows, each into two tables
+
+
+async def test_a_short_outage_loses_and_doubles_nothing(db, monkeypatch):
+    monkeypatch.setattr(request_log, "RETRY_SECONDS", 0)
+    outage = DatabaseUnavailable("gone")
+    await write_many(UnsteadyDatabase(db, [outage, outage]), 3).drain()
+    assert await count_rows(db) == [3, 6]
+
+    # Now the first table works and the second fails, so the rows are sent again.
+    class FailsOnce(UnsteadyDatabase):
+        async def execute(self, *args):
+            if self.writes == 1:
+                self.failures = [outage]
+            await super().execute(*args)
+
+    await write_many(FailsOnce(db, []), 3).drain()
+    assert await count_rows(db) == [6, 12]
+
+
+async def test_a_row_that_postgres_refuses_does_not_take_the_others_with_it(db):
+    log = write_many(db, 2)
+    log.write_soon(RequestRecord(request_id=str(uuid.uuid4()), error_code="from \x00 outside"))
+    log.write_soon(RequestRecord(request_id=str(uuid.uuid4())))
+    await log.drain()
+    assert await count_rows(db) == [3, 4]
