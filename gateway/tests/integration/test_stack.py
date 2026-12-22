@@ -2,6 +2,7 @@
 
 import os
 import re
+import time
 import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -173,3 +174,74 @@ def test_each_failure_arrives_as_the_spec_says(client, model, status, code):
     assert (caught.value.status_code, caught.value.code) == (status, code)
     # A model missing from the fake also gives provider_error, so rule that out.
     assert "does not exist" not in caught.value.message
+
+
+def stream(client, model, **options):
+    return client.chat.completions.create(model=model, messages=MESSAGES, stream=True, **options)
+
+
+def words_of(reply):
+    """Collects the words, with the time each one arrived."""
+    for chunk in reply:
+        if chunk.choices and chunk.choices[0].delta.content:
+            yield chunk.choices[0].delta.content, time.perf_counter()
+
+
+def test_a_stream_arrives_word_by_word(client):
+    words, times = zip(*words_of(stream(client, "fake-ok")), strict=True)
+    assert "".join(words) == "This is a fixed ten word reply from the fake."
+    assert times[-1] - times[0] > 0.3  # the fake waits 0.05 s after each of the ten words
+
+
+def test_a_stream_switches_provider_before_the_first_word(client):
+    reply = stream(client, "fake-with-backup")
+    assert reply.response.headers["x-switchboard-provider"] == "fake"
+    assert len(list(words_of(reply))) == 10
+
+
+@pytest.mark.parametrize("model", ["fake-midstream-error", "fake-midstream-cut"])
+def test_a_stream_that_breaks_halfway_is_reported(client, model):
+    words = []
+    with pytest.raises(openai.APIError) as caught:
+        for word, _ in words_of(stream(client, model)):
+            words.append(word)
+    assert "".join(words) == "This is a"
+    assert caught.value.code == "provider_error"
+
+
+def test_a_stream_that_never_starts_gets_an_error_status(client):
+    with pytest.raises(openai.InternalServerError) as caught:
+        stream(client, "fake-500")
+    assert caught.value.status_code == 502
+
+
+def test_streams_are_paid_from_the_budget(admin):
+    created = admin.post("/admin/keys", json={"name": "e2e stream budget"}).json()
+    path = f"/admin/keys/{created['id']}"
+    admin.patch(path, json={"budget_usd": 1})
+    client = sdk(created["key"])
+
+    def spent():
+        [row] = [row for row in admin.get("/admin/keys").json() if row["id"] == created["id"]]
+        return Decimal(row["spent_usd"]), Decimal(row["held_usd"])
+
+    list(stream(client, "fake-ok"))
+    finished = Decimal("0.000021")  # 1 word in, 10 words out
+    assert wait_until_nothing_is_held(spent) == finished
+
+    # Leaving early costs the whole hold, which is more than the real price.
+    reply = stream(client, "fake-ok")
+    next(words_of(reply))
+    reply.close()
+    assert wait_until_nothing_is_held(spent) > 2 * finished
+    admin.delete(path)
+
+
+def wait_until_nothing_is_held(spent):
+    """The client can see the end of a stream just before the gateway has settled it."""
+    for _ in range(50):
+        total, held = spent()
+        if held == 0:
+            return total
+        time.sleep(0.05)
+    pytest.fail("the hold was never settled")

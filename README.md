@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: API keys with a rate limit and a monthly budget, a reply cache, request logging, timeouts, a fake provider and Groq. There is no streaming yet.
+Built so far: API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, request logging, timeouts, a fake provider and Groq.
 
 ## Start
 
@@ -55,6 +55,17 @@ When a key sends exactly the same request again within an hour, it gets the save
 - With a budget, each try needs its own hold. If the budget has no room for another try, the gateway stops and returns the provider's error.
 
 `request_logs` has one row per request. `request_attempts` has one row per provider call, including the failed ones that a retry hid.
+
+## Streaming
+
+With `"stream": true` the reply arrives word by word, as with OpenAI.
+
+- The gateway passes nothing on until the provider sends its first real output. A failure before that is retried or goes to a fallback, and the client sees nothing of it.
+- After the first output it is too late to switch, because another model would write a different reply. The client then gets an error event and no `[DONE]`, and the OpenAI SDK raises an `APIError`. The status is already 200 by then, so look at `error_code` in `request_logs`.
+- If the client disconnects, the gateway drops the call to the provider and logs `client_disconnected`. The provider may still charge, so the whole budget hold is counted as spent.
+- `first_token_ms` in `request_logs` is the time until the first real output, including retries.
+- `FIRST_TOKEN_TIMEOUT_SECONDS` (30) and `STREAM_TIMEOUT_SECONDS` (300, counted from the first output) in `.env` set the limits.
+- Streamed replies don't use the cache yet, so their `x-switchboard-cache` header says `bypass`.
 
 ## Fake and live mode
 

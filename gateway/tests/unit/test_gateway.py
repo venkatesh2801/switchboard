@@ -25,6 +25,7 @@ class StubAdapter:
         self.result = None
         self.seen = None
         self.calls = 0
+        self.fails_midway = False
 
     async def chat_completion(self, body):
         self.seen = body
@@ -32,6 +33,22 @@ class StubAdapter:
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
+
+    async def stream_chat_completion(self, body):
+        """The same reply in pieces: the role, each word, the end, and the token counts."""
+        completion = await self.chat_completion(body)
+        for delta in [{"role": "assistant", "content": ""}, {"content": "hello"}]:
+            yield chunk(delta)
+        if self.fails_midway:
+            raise ProviderError(ErrorKind.FAILED, "it broke midway", may_have_cost=True)
+        yield chunk({"content": " back"})
+        yield chunk({}, finish_reason="stop")
+        yield {"id": "c", "choices": [], "usage": completion["usage"]}
+
+
+def chunk(delta, finish_reason=None):
+    choice = {"index": 0, "delta": delta, "finish_reason": finish_reason}
+    return {"id": "c", "choices": [choice], "usage": None}
 
 
 class StubKeys:
@@ -169,13 +186,6 @@ async def test_unknown_model(sdk, stub):
     with pytest.raises(openai.NotFoundError) as caught:
         await sdk.chat.completions.create(model="gpt-typo", messages=MESSAGES)
     assert caught.value.code == "model_not_found"
-    assert stub.seen is None
-
-
-async def test_streaming_is_refused(sdk, stub):
-    with pytest.raises(openai.BadRequestError) as caught:
-        await sdk.chat.completions.create(model="fake-ok", messages=MESSAGES, stream=True)
-    assert (caught.value.param, caught.value.code) == ("stream", "streaming_not_supported")
     assert stub.seen is None
 
 
@@ -480,3 +490,52 @@ async def test_the_sdk_does_not_multiply_our_retries(http, stub, kind, retry_aft
         assert "x-should-retry" not in response.headers
     else:
         assert response.headers["x-should-retry"] == "false"
+
+
+async def test_the_sdk_reads_a_stream(sdk, stub):
+    stream = await sdk.chat.completions.create(model="fake-ok", messages=MESSAGES, stream=True)
+    chunks = [chunk async for chunk in stream]
+    assert "".join(chunk.choices[0].delta.content or "" for chunk in chunks) == "hello back"
+    assert stream.response.headers["content-type"].startswith("text/event-stream")
+    assert stream.response.headers["x-switchboard-provider"] == "fake"
+    assert stream.response.headers["x-switchboard-cache"] == "bypass"
+
+    # The gateway needs the token counts, but this client did not ask to see them.
+    assert stub.seen["stream_options"] == {"include_usage": True}
+    assert all(chunk.usage is None for chunk in chunks)
+    assert app.state.budgets.settled == [("the hold", 1, 2)]
+    [record] = app.state.request_log.records
+    assert (record.status_code, record.error_code) == (200, None)
+    assert (record.prompt_tokens, record.completion_tokens) == (1, 2)
+    assert 0 <= record.first_token_ms <= record.latency_ms
+
+
+async def test_a_client_that_asks_for_token_counts_gets_them(sdk):
+    stream = await sdk.chat.completions.create(
+        model="fake-ok", messages=MESSAGES, stream=True, stream_options={"include_usage": True}
+    )
+    chunks = [chunk async for chunk in stream]
+    assert (chunks[-1].choices, chunks[-1].usage.total_tokens) == ([], 3)
+
+
+async def test_a_failure_before_the_first_word_has_a_normal_error_status(sdk, stub):
+    stub.result = ProviderError(ErrorKind.FAILED, "it broke")
+    with pytest.raises(openai.APIStatusError) as caught:
+        await sdk.chat.completions.create(model="fake-ok", messages=MESSAGES, stream=True)
+    assert (caught.value.status_code, caught.value.code) == (502, "provider_error")
+    assert stub.calls == 3
+
+
+async def test_a_failure_after_the_first_word_reaches_the_sdk(sdk, stub):
+    stub.fails_midway = True
+    stream = await sdk.chat.completions.create(
+        model="fake-with-backup", messages=MESSAGES, stream=True
+    )
+    words = []
+    with pytest.raises(openai.APIError, match="it broke midway"):
+        async for chunk in stream:
+            words.append(chunk.choices[0].delta.content)
+    assert (words, stub.calls) == (["", "hello"], 1)
+    [record] = app.state.request_log.records
+    assert (record.status_code, record.error_code) == (200, "provider_error")
+    assert app.state.budgets.settled[-1] == ("the hold", None, None)

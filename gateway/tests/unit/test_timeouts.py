@@ -2,13 +2,19 @@
 
 import asyncio
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.catalog import ModelAlias
 from app.main import build_client
 from app.providers.base import ErrorKind, ProviderError
 from app.providers.fake import FakeAdapter
+from app.request_log import RequestRecord
+from app.schemas import ChatCompletionRequest
 from app.settings import Settings
+from app.streaming import ChatStreamResponse, start_stream
 
 
 def settings(**overrides):
@@ -81,3 +87,43 @@ async def test_a_full_connection_pool_is_not_blamed_on_the_provider():
             failure_of(adapter.chat_completion({})), failure_of(adapter.chat_completion({}))
         )
     assert sorted(kinds) == [ErrorKind.OVERLOADED, ErrorKind.TIMEOUT]
+
+
+async def test_a_client_that_leaves_frees_the_provider_connection():
+    """Five clients leave in the middle of a reply, while the pool has room for one call."""
+    closed = 0
+
+    async def one_word_and_silence(reader, writer):
+        nonlocal closed
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        writer.write(b'data: {"choices": [{"delta": {"content": "hello"}}]}\n\n')
+        while await reader.read(1000):
+            pass
+        closed += 1
+
+    config = settings(max_provider_connections=1, pool_timeout_seconds=0.5)
+    alias = ModelAlias(provider="p", provider_model="m", max_output_tokens=1)
+    body = ChatCompletionRequest(model="m", messages=[{"role": "user", "content": "hi"}])
+    async with server(one_word_and_silence) as url, build_client(config) as client:
+        state = SimpleNamespace(
+            adapters={"p": FakeAdapter(client, url, total_timeout=30)},
+            budgets=AsyncMock(),
+            settings=config,
+        )
+        for _ in range(5):
+            left = asyncio.Event()
+
+            async def receive(left=left):
+                await left.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(message, left=left):
+                if message.get("body"):
+                    left.set()
+
+            reply = await start_stream(state, None, alias, body, RequestRecord(request_id="r"))
+            async with asyncio.timeout(1):
+                await ChatStreamResponse(reply)({"type": "http"}, receive, send)
+        await asyncio.sleep(0.05)
+    assert closed == 5

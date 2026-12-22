@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import attempts
-from app.attempts import ask_providers, wait_before_retry
+from app.attempts import ask_providers, complete, wait_before_retry
 from app.catalog import ModelAlias
 from app.errors import GatewayError
 from app.providers.base import ErrorKind, ProviderError
@@ -80,7 +80,7 @@ async def ask(*providers, budgets=None, window=60):
         for name in names
     ]
     try:
-        result = await ask_providers(state, None, targets, BODY, record)
+        result = await ask_providers(complete, state, None, targets, BODY, record)
     except (ProviderError, GatewayError) as error:
         result = error
     return result, record
