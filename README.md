@@ -4,11 +4,13 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-**Try it: [switchboard-0yiw.onrender.com](https://switchboard-0yiw.onrender.com)**. Break the main provider and watch the backup answer. It runs on a free plan, so the first visit can take a minute.
+**Try it: [switchboard-0yiw.onrender.com](https://switchboard-0yiw.onrender.com)**. Break the main provider and watch the backup answer. It runs on a free plan, so the first visit can take a minute. Or [watch the demo video](docs/demo.mp4) (72 seconds, no sound).
 
 [![The demo page after the main provider was broken: the backup provider has answered](docs/demo.png)](https://switchboard-0yiw.onrender.com)
 
 Built so far: a public demo page, hiding private data from providers, several gateways behind a load balancer, a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
+
+It is in use: my legal research app, which answers questions about 481 judgments of the Supreme Court of India, sends its questions through the online gateway.
 
 ## How it works
 
