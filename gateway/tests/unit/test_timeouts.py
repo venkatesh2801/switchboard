@@ -12,7 +12,12 @@ from app.settings import Settings
 
 
 def settings(**overrides):
-    return Settings(database_url="unused", admin_token="an-admin-token-for-tests", **overrides)
+    return Settings(
+        database_url="unused",
+        redis_url="unused",
+        admin_token="an-admin-token-for-tests",
+        **overrides,
+    )
 
 
 @asynccontextmanager

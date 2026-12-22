@@ -2,6 +2,8 @@
 
 import os
 import re
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -53,6 +55,25 @@ def test_a_revoked_key_stops_working(admin):
     with pytest.raises(openai.AuthenticationError) as caught:
         client.chat.completions.create(model="fake-ok", messages=MESSAGES)
     assert caught.value.code == "invalid_api_key"
+
+
+def test_a_burst_gets_exactly_its_limit(admin):
+    created = admin.post("/admin/keys", json={"name": "e2e limited"}).json()
+    path = f"/admin/keys/{created['id']}"
+    assert admin.patch(path, json={"requests_per_minute": 5}).json()["requests_per_minute"] == 5
+
+    def ask(_):
+        try:
+            sdk(created["key"]).chat.completions.create(model="fake-ok", messages=MESSAGES)
+        except openai.RateLimitError as error:
+            assert 1 <= int(error.response.headers["retry-after"]) <= 60
+            return error.code
+        return "ok"
+
+    with ThreadPoolExecutor(20) as pool:
+        results = Counter(pool.map(ask, range(20)))
+    admin.delete(path)
+    assert results == {"ok": 5, "rate_limit_exceeded": 15}
 
 
 def test_openai_sdk_with_only_base_url_and_key_changed(client):

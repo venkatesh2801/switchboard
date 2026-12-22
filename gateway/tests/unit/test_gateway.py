@@ -1,14 +1,18 @@
 """The gateway's HTTP surface, driven by the real OpenAI SDK with a stub adapter."""
 
 from contextlib import asynccontextmanager
+from unittest.mock import Mock
 
 import httpx2  # the OpenAI SDK's client library, a separate package from httpx
 import openai
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.db import DatabaseUnavailable
+from app.keys import ApiKey
 from app.main import app
 from app.providers.base import ErrorKind, ProviderError
+from app.rate_limit import Decision
 
 AUTH = {"Authorization": "Bearer good-key"}
 MESSAGES = [{"role": "user", "content": "hello"}]
@@ -30,7 +34,26 @@ class StubKeys:
     async def verify(self, key):
         if key == "db-down":
             raise DatabaseUnavailable("refused")
-        return 7 if key == "good-key" else None
+        if key == "limited-key":
+            return ApiKey(id=8, requests_per_minute=2)
+        return ApiKey(id=7, requests_per_minute=None) if key == "good-key" else None
+
+
+class StubRateLimiter:
+    """Allows two requests. A key without a limit must never get here."""
+
+    def __init__(self):
+        self.used = 0
+        self.broken = False
+
+    async def check(self, key_id, limit, request_id):
+        if self.broken:
+            raise RedisConnectionError("refused")
+        assert (key_id, limit) == (8, 2)
+        self.used += 1
+        if self.used > limit:
+            return Decision(allowed=False, remaining=0, retry_after_seconds=41.2)
+        return Decision(allowed=True, remaining=limit - self.used, retry_after_seconds=0)
 
 
 class StubRequestLog:
@@ -47,14 +70,17 @@ class StubRequestLog:
 @pytest.fixture
 async def stub(completion, monkeypatch):
     @asynccontextmanager
-    async def no_database(url, pool_size):
-        yield None
+    async def nothing(*args):
+        yield Mock()
 
-    monkeypatch.setattr("app.main.open_database", no_database)
+    monkeypatch.setattr("app.main.open_database", nothing)
+    monkeypatch.setattr("app.main.open_redis", nothing)
     monkeypatch.setenv("DATABASE_URL", "unused")
+    monkeypatch.setenv("REDIS_URL", "unused")
     monkeypatch.setenv("ADMIN_TOKEN", "an-admin-token-for-tests")
     async with app.router.lifespan_context(app):
         app.state.keys = StubKeys()
+        app.state.rate_limiter = StubRateLimiter()
         app.state.request_log = StubRequestLog()
         adapter = StubAdapter()
         adapter.result = completion
@@ -247,3 +273,34 @@ async def test_failures_are_logged_too(http, stub, model, result, key, expected)
 async def test_other_routes_are_not_logged(http):
     await http.get("/health")
     assert app.state.request_log.records == []
+
+
+async def ask_with_limited_key(http):
+    return await http.post(
+        "/v1/chat/completions",
+        json={"model": "fake-ok", "messages": MESSAGES},
+        headers={"Authorization": "Bearer limited-key"},
+    )
+
+
+async def test_over_the_limit_is_refused_before_the_provider_is_asked(http, stub):
+    replies = [await ask_with_limited_key(http) for _ in range(2)]
+    assert [r.status_code for r in replies] == [200, 200]
+    assert [r.headers["x-ratelimit-remaining-requests"] for r in replies] == ["1", "0"]
+
+    stub.seen = None
+    refused = await ask_with_limited_key(http)
+    assert refused.status_code == 429
+    assert refused.json()["error"]["code"] == "rate_limit_exceeded"
+    assert refused.headers["retry-after"] == "42"  # rounded up, so waiting that long is enough
+    assert refused.headers["x-ratelimit-limit-requests"] == "2"
+    assert stub.seen is None
+    assert app.state.request_log.records[-1].error_code == "rate_limit_exceeded"
+
+
+async def test_redis_down_stops_only_keys_with_a_limit(http, sdk, stub):
+    app.state.rate_limiter.broken = True
+    refused = await ask_with_limited_key(http)
+    assert refused.status_code == 503
+    assert refused.json()["error"]["code"] == "rate_limiter_unavailable"
+    assert await sdk.chat.completions.create(model="fake-ok", messages=MESSAGES)

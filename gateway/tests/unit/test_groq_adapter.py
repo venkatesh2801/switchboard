@@ -49,6 +49,7 @@ async def test_groqs_status_codes(status, kind):
 def test_live_mode_without_a_key_stops_startup():
     settings = Settings(
         database_url="unused",
+        redis_url="unused",
         admin_token="an-admin-token-for-tests",
         provider_mode="live",
         groq_api_key=" ",

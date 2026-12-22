@@ -11,6 +11,7 @@ CONFIG = Path(__file__).parents[2] / "config"
 def settings(**overrides):
     return Settings(
         database_url="unused",
+        redis_url="unused",
         admin_token="an-admin-token-for-tests",
         **{"models_file": CONFIG / "models.toml", "live_models_file": CONFIG / "models.live.toml"}
         | overrides,

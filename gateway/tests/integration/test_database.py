@@ -63,7 +63,7 @@ async def test_a_key_works_until_it_is_revoked(db):
     keys = KeyStore(db)
     created = await keys.create("rag-app")
     key = created["key"]
-    assert await keys.verify(key) == created["id"]
+    assert (await keys.verify(key)).id == created["id"]
     assert await keys.verify(key + "x") is None
     assert await keys.verify("sb_00000000_unknown") is None
 
@@ -73,6 +73,17 @@ async def test_a_key_works_until_it_is_revoked(db):
     assert await keys.revoke(created["id"])  # again: still true, same date
     assert (await keys.list_all())[0]["revoked_at"] == first
     assert not await keys.revoke(999)
+
+
+async def test_a_rate_limit_can_be_set_and_removed(db):
+    keys = KeyStore(db)
+    created = await keys.create("rag-app")
+    assert created["requests_per_minute"] is None
+    assert (await keys.set_rate_limit(created["id"], 20))["requests_per_minute"] == 20
+    assert (await keys.verify(created["key"])).requests_per_minute == 20
+    await keys.set_rate_limit(created["id"], None)
+    assert (await keys.verify(created["key"])).requests_per_minute is None
+    assert await keys.set_rate_limit(999, 20) is None
 
 
 async def test_the_key_itself_is_not_stored(db):
