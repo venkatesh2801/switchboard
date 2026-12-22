@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider and Groq.
+Built so far: API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
 
 ## Start
 
@@ -80,7 +80,16 @@ With `"stream": true` the reply arrives word by word, as with OpenAI.
 
 ## Fake and live mode
 
-`PROVIDER_MODE=fake` is the default. The gateway then refuses to start if a provider address isn't local, so nothing can use real quota. `PROVIDER_MODE=live` adds the models in `gateway/config/models.live.toml` and needs `GROQ_API_KEY`. Load tests must stay in fake mode.
+`PROVIDER_MODE=fake` is the default. The gateway then refuses to start if a provider address isn't local, so nothing can use real quota. `PROVIDER_MODE=live` adds the models in `gateway/config/models.live.toml` and needs `GROQ_API_KEY` and `OPENROUTER_API_KEY`. Load tests must stay in fake mode.
+
+| Name to ask for | Provider and model | If it fails |
+| --- | --- | --- |
+| `gpt-oss-20b` | Groq, `openai/gpt-oss-20b` | `nemotron-3.5-lightning` answers |
+| `nemotron-3.5-lightning` | OpenRouter, `nvidia/nemotron-3.5-lightning:free` | The client gets the error |
+
+- Don't send private data in live mode, not even to `gpt-oss-20b`, because it can end up at the free OpenRouter model. [Its page](https://openrouter.ai/nvidia/nemotron-3.5-lightning:free) says NVIDIA logs what is sent and uses it to improve its products.
+- OpenRouter allows 20 requests a minute and 50 a day on free models, or 1,000 a day after buying $10 of credits once ([limits](https://openrouter.ai/docs/api/reference/limits), checked 2026-12-22).
+- A new provider needs an adapter in `gateway/app/providers/` if it differs from OpenAI's format, an entry in the models file, and a price in a migration.
 
 Rebuild after changing any code or config.
 

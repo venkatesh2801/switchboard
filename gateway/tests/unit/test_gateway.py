@@ -4,18 +4,23 @@ import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import httpx2  # the OpenAI SDK's client library, a separate package from httpx
 import openai
 import pytest
+from pydantic import SecretStr
 from redis.exceptions import ConnectionError as RedisConnectionError
 
+from app.breaker import Breaker
 from app.cache import ResponseCache
+from app.catalog import catalog_for
 from app.db import DatabaseUnavailable
 from app.errors import GatewayError
 from app.keys import ApiKey
-from app.main import app
+from app.main import app, build_adapter
 from app.providers.base import ErrorKind, ProviderError
 from app.rate_limit import Decision
+from app.settings import ProviderMode
 
 AUTH = {"Authorization": "Bearer good-key"}
 MESSAGES = [{"role": "user", "content": "hello"}]
@@ -637,3 +642,55 @@ async def test_a_paused_provider_gives_a_clear_error_and_a_status(http, stub):
     assert 1 <= paused["paused_for_seconds"] <= 30
     assert providers["fake_down"]["status"] == "ok"
     assert (await http.get("/admin/providers")).status_code == 401
+
+
+@pytest.fixture
+async def live(http):
+    """The gateway in live mode, with every call to a real provider answered by the test."""
+    settings = app.state.settings.model_copy(
+        update={
+            "provider_mode": ProviderMode.LIVE,
+            "groq_api_key": SecretStr("gsk-test"),
+            "openrouter_api_key": SecretStr("sk-or-test"),
+        }
+    )
+    answers = {}
+
+    def handler(request):
+        return answers[request.url.host](json.loads(request.content))
+
+    catalog = catalog_for(settings)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        app.state.catalog = catalog
+        app.state.adapters = {
+            name: build_adapter(config, client, settings)
+            for name, config in catalog.providers.items()
+        }
+        app.state.breakers = {name: Breaker(name, 5, 30) for name in catalog.providers}
+        yield answers
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_openrouter_answers_when_groq_has_no_quota_left(http, live, completion, stream):
+    def out_of_quota(body):
+        assert body["model"] == "openai/gpt-oss-20b"
+        error = {"message": "Rate limit reached for requests per day", "type": "requests"}
+        return httpx.Response(429, json={"error": error}, headers={"retry-after": "3600"})
+
+    def answer(body):
+        assert body["model"] == "nvidia/nemotron-3.5-lightning:free"
+        if not body.get("stream"):
+            return httpx.Response(200, json=completion)
+        events = [chunk({"content": "hello back"}), chunk({}, "stop")]
+        text = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+        return httpx.Response(200, text=f": OPENROUTER PROCESSING\n\n{text}data: [DONE]\n\n")
+
+    live["api.groq.com"] = out_of_quota
+    live["openrouter.ai"] = answer
+    _, response = await ask(http, model="gpt-oss-20b", stream=stream)
+    assert response.status_code == 200
+    assert "hello back" in response.text
+    assert response.headers["x-switchboard-provider"] == "openrouter"
+    record = app.state.request_log.records[-1]
+    assert (record.fell_back, record.retry_count) == (True, 0)
+    assert [a.error_code for a in record.attempts] == ["provider_rate_limited", None]

@@ -110,3 +110,31 @@ def test_fields_only_a_whole_reply_has_are_replayed_too():
     deltas = [c["choices"][0]["delta"] for c in as_chunks(reply)]
     assert {"annotations": [{"url": "u"}]} in deltas
     assert not any("audio" in delta for delta in deltas)
+
+
+def test_reasoning_details_are_joined_block_by_block():
+    def part(index, text, **fields):
+        return {"type": "reasoning.text", "index": index, "text": text, **fields}
+
+    reply = collect(
+        chunk({"reasoning": "a", "reasoning_details": [part(0, "a", id=None)]}, provider="Nvidia"),
+        chunk({"reasoning": "b", "reasoning_details": [part(0, "b")]}),
+        chunk({"reasoning_details": [part(0, "", signature="s"), part(1, "c")]}),
+        chunk({"content": "hi"}, "stop"),
+    )
+    message = reply["choices"][0]["message"]
+    assert (reply["provider"], message["reasoning"]) == ("Nvidia", "ab")
+    assert message["reasoning_details"] == [part(0, "ab", signature="s"), part(1, "c")]
+    assert collect(*as_chunks(reply)) == reply
+
+
+@pytest.mark.parametrize(
+    "delta",
+    [
+        {"content": ["a", {"type": "text"}]},
+        {"reasoning_details": ["ab"]},
+        {"reasoning_details": [{"type": "reasoning.text", "text": 5}]},
+    ],
+)
+def test_text_in_an_unexpected_shape_is_not_saved(delta):
+    assert collect(chunk(delta), chunk({}, "stop")) is None

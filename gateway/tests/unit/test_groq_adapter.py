@@ -46,16 +46,17 @@ async def test_groqs_status_codes(status, kind):
     assert (caught.value.kind, caught.value.message) == (kind, "no")
 
 
-def test_live_mode_without_a_key_stops_startup():
+@pytest.mark.parametrize("kind", ["groq", "openrouter"])
+def test_live_mode_without_a_key_stops_startup(kind):
     settings = Settings(
         database_url="unused",
         redis_url="unused",
         admin_token="an-admin-token-for-tests",
         provider_mode="live",
-        groq_api_key=" ",
+        **{"groq_api_key": "gsk-test", "openrouter_api_key": "sk-test"} | {f"{kind}_api_key": " "},
     )
-    with pytest.raises(ValueError, match="GROQ_API_KEY is empty"):
-        build_adapter(ProviderConfig(kind="groq", base_url=URL), None, settings)
+    with pytest.raises(ValueError, match=f"{kind.upper()}_API_KEY is empty"):
+        build_adapter(ProviderConfig(kind=kind, base_url=URL), None, settings)
 
 
 async def test_groqs_own_field_for_a_stream_that_stopped_early():

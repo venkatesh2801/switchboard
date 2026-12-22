@@ -62,9 +62,12 @@ def test_fake_mode_refuses_an_address_that_is_not_local(tmp_path, address):
         catalog_for(settings(models_file=path))
 
 
-def test_live_mode_adds_groq_to_the_fake_models():
+def test_live_mode_adds_groq_with_openrouter_as_its_backup():
     catalog = catalog_for(settings(provider_mode="live"))
-    assert catalog.models["gpt-oss-20b"].provider_model == "openai/gpt-oss-20b"
+    targets = catalog.targets("gpt-oss-20b")
+    assert [target.provider for target in targets] == ["groq", "openrouter"]
+    assert targets[0].provider_model == "openai/gpt-oss-20b"
+    assert targets[1].provider_model.endswith(":free")
     assert "fake-ok" in catalog.models
 
 
