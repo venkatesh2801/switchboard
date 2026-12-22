@@ -14,27 +14,34 @@ base_url = "http://fake-provider:9999/v1" # nothing listens here
 [models."fake-ok"]
 provider = "fake"
 provider_model = "fake-ok"
+max_output_tokens = 10
 
 [models."fake-429"]
 provider = "fake"
 provider_model = "fake-429"
+max_output_tokens = 10
 
 [models."fake-500"]
 provider = "fake"
 provider_model = "fake-500"
+max_output_tokens = 10
 
 [models."fake-not-json"]
 provider = "fake"
 provider_model = "fake-not-json"
+max_output_tokens = 10
 
 [models."fake-timeout"]
 provider = "fake"
 provider_model = "fake-timeout"
+max_output_tokens = 10
 
 [models."fake-slow-first-token"]
 provider = "fake"
 provider_model = "fake-slow-first-token"
+max_output_tokens = 10
 
 [models."fake-refused"]
 provider = "fake_down"
 provider_model = "fake-ok"
+max_output_tokens = 10

@@ -8,3 +8,4 @@ base_url = "https://api.groq.com/openai/v1"
 [models."gpt-oss-20b"]
 provider = "groq"
 provider_model = "openai/gpt-oss-20b"
+max_output_tokens = 65536

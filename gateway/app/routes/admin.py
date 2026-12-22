@@ -1,14 +1,17 @@
 """Create, list, change and revoke API keys. Every route needs ADMIN_TOKEN."""
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 from app.auth import require_admin
 from app.errors import INVALID, GatewayError
 
+# Written in full, because Decimal turns a small zero into "0E-8".
+Usd = Annotated[Decimal, PlainSerializer(lambda amount: f"{amount:f}", return_type=str)]
 KeyId = Annotated[int, Path(ge=1, lt=2**63)]
 
 router = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
@@ -19,8 +22,18 @@ class NewKey(BaseModel):
 
 
 class KeyChange(BaseModel):
-    # Required, so an empty body is an error. Null removes the limit.
-    requests_per_minute: Annotated[int, Field(ge=1, le=100_000)] | None
+    """Only the fields that are sent change. Null removes a limit."""
+
+    model_config = ConfigDict(extra="forbid")  # a typo must not look like success
+
+    requests_per_minute: Annotated[int, Field(ge=1, le=100_000)] | None = None
+    budget_usd: Annotated[Decimal, Field(ge=0, le=100_000, decimal_places=6)] | None = None
+
+    @model_validator(mode="after")
+    def something_is_sent(self) -> "KeyChange":
+        if not self.model_fields_set:
+            raise ValueError("send requests_per_minute or budget_usd")
+        return self
 
 
 class Key(BaseModel):
@@ -28,6 +41,9 @@ class Key(BaseModel):
     name: str
     key_prefix: str
     requests_per_minute: int | None
+    budget_usd: Usd | None
+    spent_usd: Usd | None  # this month
+    held_usd: Usd | None  # for requests still waiting for their reply
     created_at: datetime
     revoked_at: datetime | None
 
@@ -48,7 +64,10 @@ async def list_keys(request: Request) -> list[Key]:
 
 @router.patch("/keys/{key_id}")
 async def change_key(key_id: KeyId, body: KeyChange, request: Request) -> Key:
-    row = await request.app.state.keys.set_rate_limit(key_id, body.requests_per_minute)
+    changes = body.model_dump(exclude_unset=True)
+    if changes.get("budget_usd") is not None:
+        await request.app.state.budgets.count_earlier_spending(key_id)
+    row = await request.app.state.keys.change(key_id, changes)
     if row is None:
         raise no_such_key(key_id)
     return Key(**row)

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from app.settings import ProviderMode, Settings
 
@@ -20,6 +20,7 @@ class ProviderConfig(BaseModel):
 class ModelAlias(BaseModel):
     provider: str
     provider_model: str
+    max_output_tokens: int = Field(gt=0)  # the most this model can write in one reply
 
 
 class Catalog(BaseModel):

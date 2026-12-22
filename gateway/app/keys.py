@@ -9,11 +9,20 @@ import hashlib
 import hmac
 import secrets
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 from app.db import Database
 
-COLUMNS = "id, name, key_prefix, requests_per_minute, created_at, revoked_at"
+# spent_usd and held_usd are this month's, and null for a key without a budget.
+SELECT = """
+    SELECT id, name, key_prefix, requests_per_minute, budget_usd, created_at, revoked_at,
+        CASE WHEN budget_usd IS NOT NULL THEN coalesce(spent_usd, 0) END AS spent_usd,
+        CASE WHEN budget_usd IS NOT NULL THEN coalesce(held_usd, 0) END AS held_usd
+    FROM api_keys LEFT JOIN budget_months
+        ON api_key_id = id AND month = date_trunc('month', now() AT TIME ZONE 'UTC')::date
+"""
+CHANGEABLE = {"requests_per_minute", "budget_usd"}
 
 
 @dataclass
@@ -22,6 +31,7 @@ class ApiKey:
 
     id: int
     requests_per_minute: int | None  # None means no limit
+    budget_usd: Decimal | None  # None means no budget
 
 
 def new_key() -> tuple[str, str]:
@@ -51,41 +61,41 @@ class KeyStore:
         if prefix is None:
             return None
         row = await self._db.fetchrow(
-            "SELECT id, key_hash, requests_per_minute FROM api_keys "
+            "SELECT id, key_hash, requests_per_minute, budget_usd FROM api_keys "
             "WHERE key_prefix = $1 AND revoked_at IS NULL",
             prefix,
         )
         if row is None or not hmac.compare_digest(row["key_hash"], hash_key(key)):
             return None
-        return ApiKey(row["id"], row["requests_per_minute"])
+        return ApiKey(row["id"], row["requests_per_minute"], row["budget_usd"])
 
     async def create(self, name: str) -> dict[str, Any]:
         """Return the new row plus the full key, which can't be read again later."""
         prefix, key = new_key()
         row = await self._db.fetchrow(
-            "INSERT INTO api_keys (name, key_prefix, key_hash) VALUES ($1, $2, $3) "
-            f"RETURNING {COLUMNS}",
+            "INSERT INTO api_keys (name, key_prefix, key_hash) VALUES ($1, $2, $3) RETURNING id",
             name,
             prefix,
             hash_key(key),
         )
-        return dict(row) | {"key": key}
+        return await self.get(row["id"]) | {"key": key}
+
+    async def get(self, key_id: int) -> dict[str, Any] | None:
+        row = await self._db.fetchrow(f"{SELECT} WHERE id = $1", key_id)
+        return dict(row) if row else None
 
     async def list_all(self) -> list[dict[str, Any]]:
-        return [
-            dict(row) for row in await self._db.fetch(f"SELECT {COLUMNS} FROM api_keys ORDER BY id")
-        ]
+        return [dict(row) for row in await self._db.fetch(f"{SELECT} ORDER BY id")]
 
-    async def set_rate_limit(
-        self, key_id: int, requests_per_minute: int | None
-    ) -> dict[str, Any] | None:
-        """Return the changed row, or None if there is no such key."""
-        row = await self._db.fetchrow(
-            f"UPDATE api_keys SET requests_per_minute = $2 WHERE id = $1 RETURNING {COLUMNS}",
-            key_id,
-            requests_per_minute,
+    async def change(self, key_id: int, changes: dict[str, Any]) -> dict[str, Any] | None:
+        """Set the given columns. Return the changed row, or None if there is no such key."""
+        if not changes or not changes.keys() <= CHANGEABLE:
+            raise ValueError(f"can't change {set(changes) - CHANGEABLE or 'nothing'}")
+        columns = ", ".join(f"{column} = ${i}" for i, column in enumerate(changes, start=2))
+        await self._db.execute(
+            f"UPDATE api_keys SET {columns} WHERE id = $1", key_id, *changes.values()
         )
-        return dict(row) if row else None
+        return await self.get(key_id)
 
     async def revoke(self, key_id: int) -> bool:
         """Return False if there is no such key. Revoking twice keeps the first date."""

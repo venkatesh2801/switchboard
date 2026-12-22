@@ -37,9 +37,15 @@ class OpenAIHttpAdapter:
         try:
             completion = response.json()
         except ValueError as exc:
-            raise ProviderError(ErrorKind.FAILED, "The provider sent invalid JSON") from exc
+            raise ProviderError(
+                ErrorKind.FAILED, "The provider sent invalid JSON", may_have_cost=True
+            ) from exc
         if not isinstance(completion, dict) or "choices" not in completion:
-            raise ProviderError(ErrorKind.FAILED, "The provider's reply is not a chat completion")
+            raise ProviderError(
+                ErrorKind.FAILED,
+                "The provider's reply is not a chat completion",
+                may_have_cost=True,
+            )
         return completion
 
     async def _post(self, body: dict[str, Any]) -> httpx.Response:
@@ -51,12 +57,18 @@ class OpenAIHttpAdapter:
         except httpx.PoolTimeout as exc:
             # All our own connections are busy. The provider was never asked.
             raise ProviderError(ErrorKind.OVERLOADED, "The gateway is too busy") from exc
-        except (httpx.TimeoutException, TimeoutError) as exc:
+        except httpx.ConnectTimeout as exc:
             raise ProviderError(ErrorKind.TIMEOUT, "The provider took too long") from exc
+        except (httpx.TimeoutException, TimeoutError) as exc:
+            raise ProviderError(
+                ErrorKind.TIMEOUT, "The provider took too long", may_have_cost=True
+            ) from exc
         except httpx.ConnectError as exc:
             raise ProviderError(ErrorKind.UNREACHABLE, "Could not reach the provider") from exc
         except httpx.RequestError as exc:  # connected, then the connection broke
-            raise ProviderError(ErrorKind.FAILED, "The provider dropped the connection") from exc
+            raise ProviderError(
+                ErrorKind.FAILED, "The provider dropped the connection", may_have_cost=True
+            ) from exc
 
     def _error_from(self, response: httpx.Response) -> ProviderError:
         kind = self.kind_by_status.get(response.status_code, ErrorKind.FAILED)

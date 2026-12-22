@@ -50,7 +50,9 @@ def _respond(
 
 
 async def on_gateway_error(request: Request, exc: GatewayError) -> JSONResponse:
-    return _respond(request, exc)
+    # OpenAI SDKs retry a 429 by themselves. An empty budget won't refill in a few seconds.
+    no_retry = exc.body["code"] == "budget_exceeded"
+    return _respond(request, exc, {"x-should-retry": "false"} if no_retry else None)
 
 
 async def on_provider_error(request: Request, exc: ProviderError) -> JSONResponse:

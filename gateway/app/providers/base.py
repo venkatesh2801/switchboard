@@ -15,11 +15,18 @@ class ErrorKind(StrEnum):
 class ProviderError(Exception):
     """The only exception an adapter may raise for a failed provider call."""
 
-    def __init__(self, kind: ErrorKind, message: str, code: str | None = None) -> None:
+    def __init__(
+        self,
+        kind: ErrorKind,
+        message: str,
+        code: str | None = None,
+        may_have_cost: bool = False,
+    ) -> None:
         super().__init__(message)
         self.kind = kind
         self.message = message
         self.code = code  # the provider's own error code, if it sent one
+        self.may_have_cost = may_have_cost  # the provider may have done the work anyway
 
 
 class ProviderAdapter(Protocol):

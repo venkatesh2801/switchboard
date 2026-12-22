@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
+from app.budget import Budgets
 from app.catalog import ProviderConfig, catalog_for
 from app.db import open_database
 from app.errors import install_error_handlers
@@ -61,6 +62,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             for name, config in catalog.providers.items()
         }
         app.state.keys = KeyStore(db)
+        app.state.budgets = Budgets(db)
         app.state.rate_limiter = RateLimiter(redis)
         app.state.request_log = RequestLogWriter(db)
         yield
