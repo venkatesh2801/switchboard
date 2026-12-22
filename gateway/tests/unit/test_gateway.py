@@ -9,6 +9,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.db import DatabaseUnavailable
+from app.errors import GatewayError
 from app.keys import ApiKey
 from app.main import app
 from app.providers.base import ErrorKind, ProviderError
@@ -35,8 +36,10 @@ class StubKeys:
         if key == "db-down":
             raise DatabaseUnavailable("refused")
         if key == "limited-key":
-            return ApiKey(id=8, requests_per_minute=2)
-        return ApiKey(id=7, requests_per_minute=None) if key == "good-key" else None
+            return ApiKey(id=8, requests_per_minute=2, budget_usd=None)
+        if key != "good-key":
+            return None
+        return ApiKey(id=7, requests_per_minute=None, budget_usd=None)
 
 
 class StubRateLimiter:
@@ -54,6 +57,20 @@ class StubRateLimiter:
         if self.used > limit:
             return Decision(allowed=False, remaining=0, retry_after_seconds=41.2)
         return Decision(allowed=True, remaining=limit - self.used, retry_after_seconds=0)
+
+
+class StubBudgets:
+    def __init__(self):
+        self.refusal = None
+        self.settled = []
+
+    async def hold(self, key, alias, body):
+        if self.refusal:
+            raise self.refusal
+        return "the hold"
+
+    async def settle(self, hold, input_tokens, output_tokens):
+        self.settled.append((hold, input_tokens, output_tokens))
 
 
 class StubRequestLog:
@@ -80,6 +97,7 @@ async def stub(completion, monkeypatch):
     monkeypatch.setenv("ADMIN_TOKEN", "an-admin-token-for-tests")
     async with app.router.lifespan_context(app):
         app.state.keys = StubKeys()
+        app.state.budgets = StubBudgets()
         app.state.rate_limiter = StubRateLimiter()
         app.state.request_log = StubRequestLog()
         adapter = StubAdapter()
@@ -304,3 +322,46 @@ async def test_redis_down_stops_only_keys_with_a_limit(http, sdk, stub):
     assert refused.status_code == 503
     assert refused.json()["error"]["code"] == "rate_limiter_unavailable"
     assert await sdk.chat.completions.create(model="fake-ok", messages=MESSAGES)
+
+
+async def test_a_success_is_settled_with_its_real_tokens(sdk):
+    await sdk.chat.completions.create(model="fake-ok", messages=MESSAGES)
+    assert app.state.budgets.settled == [("the hold", 1, 2)]
+
+
+@pytest.mark.parametrize(("may_have_cost", "tokens"), [(False, 0), (True, None)])
+async def test_a_failure_is_settled_too(http, stub, may_have_cost, tokens):
+    stub.result = ProviderError(ErrorKind.FAILED, "it broke", may_have_cost=may_have_cost)
+    await http.post("/v1/chat/completions", json={"model": "fake-ok", "messages": MESSAGES})
+    assert app.state.budgets.settled == [("the hold", tokens, tokens)]
+
+
+async def test_an_empty_budget_stops_the_call_and_the_sdks_own_retries(http, stub):
+    calls = 0
+
+    async def count(request):
+        nonlocal calls
+        calls += 1
+
+    http.event_hooks = {"request": [count]}
+    app.state.budgets.refusal = GatewayError(429, "no", "insufficient_quota", "budget_exceeded")
+    client = openai.AsyncOpenAI(
+        base_url="http://gateway/v1", api_key="good-key", http_client=http, max_retries=2
+    )
+    with pytest.raises(openai.RateLimitError) as caught:
+        await client.chat.completions.create(model="fake-ok", messages=MESSAGES)
+    assert caught.value.code == "budget_exceeded"
+    assert (calls, stub.seen) == (1, None)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{}, {"budget": 5}, {"budget_usd": -1}, {"budget_usd": "abc"}, {"requests_per_minute": 0}],
+)
+async def test_a_wrong_key_change_is_refused(http, change):
+    response = await http.patch(
+        "/admin/keys/1",
+        json=change,
+        headers={"Authorization": "Bearer an-admin-token-for-tests"},
+    )
+    assert response.status_code == 400

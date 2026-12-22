@@ -20,7 +20,9 @@ def settings(**overrides):
 
 def test_an_alias_to_a_missing_provider_stops_startup(tmp_path):
     path = tmp_path / "models.toml"
-    path.write_text('[providers]\n[models.a]\nprovider = "typo"\nprovider_model = "x"\n')
+    path.write_text(
+        '[providers]\n[models.a]\nprovider = "typo"\nprovider_model = "x"\nmax_output_tokens = 1\n'
+    )
     with pytest.raises(ValueError, match="unknown provider 'typo'"):
         load_catalog(path)
 

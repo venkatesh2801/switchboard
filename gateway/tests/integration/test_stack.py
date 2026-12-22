@@ -4,6 +4,7 @@ import os
 import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -74,6 +75,30 @@ def test_a_burst_gets_exactly_its_limit(admin):
         results = Counter(pool.map(ask, range(20)))
     admin.delete(path)
     assert results == {"ok": 5, "rate_limit_exceeded": 15}
+
+
+def test_a_burst_never_passes_the_budget(admin):
+    created = admin.post("/admin/keys", json={"name": "e2e budget"}).json()
+    path = f"/admin/keys/{created['id']}"
+    assert admin.patch(path, json={"budget_usd": 0.001}).json()["budget_usd"] == "0.001000"
+
+    def ask(_):
+        try:
+            sdk(created["key"]).chat.completions.create(model="fake-ok", messages=MESSAGES)
+        except openai.RateLimitError as error:
+            return error.code
+        return "ok"
+
+    with ThreadPoolExecutor(20) as pool:
+        results = Counter(pool.map(ask, range(100)))
+    [row] = [row for row in admin.get("/admin/keys").json() if row["id"] == created["id"]]
+    admin.delete(path)
+    assert results["budget_exceeded"] > 0
+    assert results["ok"] + results["budget_exceeded"] == 100
+    # Each call costs 1 x $1 + 10 x $2 per million tokens.
+    assert Decimal(row["spent_usd"]) == results["ok"] * Decimal("0.000021")
+    assert Decimal(row["spent_usd"]) <= Decimal("0.001")
+    assert row["held_usd"] == "0.00000000"
 
 
 def test_openai_sdk_with_only_base_url_and_key_changed(client):

@@ -4,15 +4,10 @@ Each run makes its own database and drops it, so your own data is never touched.
 """
 
 import asyncio
-import os
-import subprocess
-import sys
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 
-import asyncpg
 import pytest
 
 from app.db import DatabaseUnavailable, open_database
@@ -20,35 +15,6 @@ from app.keys import KeyStore, hash_key
 from app.request_log import RequestLogWriter, RequestRecord
 
 pytestmark = pytest.mark.db
-SERVER = os.environ.get("TEST_POSTGRES_URL", "postgresql://switchboard:switchboard@localhost:5433")
-
-
-def alembic(url, *args):
-    subprocess.run(
-        [sys.executable, "-m", "alembic", *args],
-        cwd=Path(__file__).parents[2],
-        env=os.environ | {"DATABASE_URL": url},
-        check=True,
-    )
-
-
-@pytest.fixture
-async def url():
-    name = f"switchboard_test_{uuid.uuid4().hex[:12]}"
-    admin = await asyncpg.connect(f"{SERVER}/postgres")
-    await admin.execute(f"CREATE DATABASE {name}")
-    try:
-        alembic(f"{SERVER}/{name}", "upgrade", "head")
-        yield f"{SERVER}/{name}"
-    finally:
-        await admin.execute(f"DROP DATABASE {name} WITH (FORCE)")
-        await admin.close()
-
-
-@pytest.fixture
-async def db(url):
-    async with open_database(url, pool_size=2) as db:
-        yield db
 
 
 async def write(db, **fields):
@@ -79,11 +45,13 @@ async def test_a_rate_limit_can_be_set_and_removed(db):
     keys = KeyStore(db)
     created = await keys.create("rag-app")
     assert created["requests_per_minute"] is None
-    assert (await keys.set_rate_limit(created["id"], 20))["requests_per_minute"] == 20
+    assert (await keys.change(created["id"], {"requests_per_minute": 20}))[
+        "requests_per_minute"
+    ] == 20
     assert (await keys.verify(created["key"])).requests_per_minute == 20
-    await keys.set_rate_limit(created["id"], None)
+    await keys.change(created["id"], {"requests_per_minute": None})
     assert (await keys.verify(created["key"])).requests_per_minute is None
-    assert await keys.set_rate_limit(999, 20) is None
+    assert await keys.change(999, {"requests_per_minute": 20}) is None
 
 
 async def test_the_key_itself_is_not_stored(db):
@@ -147,6 +115,6 @@ async def test_a_busy_pool_gives_up_instead_of_hanging(url, monkeypatch):
         await slow
 
 
-async def test_migrations_can_be_undone(url):
+async def test_migrations_can_be_undone(url, alembic):
     alembic(url, "downgrade", "base")
     alembic(url, "upgrade", "head")

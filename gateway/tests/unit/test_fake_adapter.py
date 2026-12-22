@@ -65,6 +65,25 @@ async def test_failures_become_provider_errors(handler, kind):
     assert caught.value.kind == kind
 
 
+@pytest.mark.parametrize(
+    ("handler", "may_have_cost"),
+    [
+        pytest.param(replies(400, json={}), False, id="refused"),
+        pytest.param(replies(500, text="oops"), False, id="server-error"),
+        pytest.param(raises(httpx.PoolTimeout("full")), False, id="never-sent"),
+        pytest.param(raises(httpx.ConnectTimeout("slow")), False, id="never-connected"),
+        pytest.param(raises(httpx.ConnectError("refused")), False, id="connection-refused"),
+        pytest.param(raises(httpx.ReadTimeout("slow")), True, id="no-reply-in-time"),
+        pytest.param(raises(httpx.RemoteProtocolError("cut")), True, id="dropped"),
+        pytest.param(replies(200, text="<html>"), True, id="unreadable-success"),
+    ],
+)
+async def test_says_if_a_failed_call_may_have_cost_money(handler, may_have_cost):
+    with pytest.raises(ProviderError) as caught:
+        await call(handler)
+    assert caught.value.may_have_cost is may_have_cost
+
+
 async def test_keeps_the_providers_message_and_code():
     error = {"message": "bad logprobs", "code": "unsupported"}
     with pytest.raises(ProviderError) as caught:
