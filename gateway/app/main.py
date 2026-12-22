@@ -11,6 +11,7 @@ from app.catalog import ProviderConfig, catalog_for
 from app.db import open_database
 from app.errors import install_error_handlers
 from app.keys import KeyStore
+from app.metrics import MetricsMiddleware
 from app.providers.base import ProviderAdapter
 from app.providers.fake import FakeAdapter
 from app.providers.groq import GroqAdapter
@@ -19,7 +20,7 @@ from app.rate_limit import RateLimiter
 from app.redis_client import open_redis
 from app.request_id import RequestIdMiddleware, configure_logging
 from app.request_log import RequestLogMiddleware, RequestLogWriter
-from app.routes import admin, chat, dashboard, health, models, usage
+from app.routes import admin, chat, dashboard, health, metrics, models, usage
 from app.settings import Settings
 
 
@@ -84,8 +85,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 configure_logging()
 app = FastAPI(title="Switchboard", lifespan=lifespan)
-# The last one added runs first, so the request id exists before the log record.
+# The last one added runs first, so the request id exists before the log record. The metrics
+# see each request last, when its record is complete.
 app.add_middleware(RequestLogMiddleware)
+app.add_middleware(MetricsMiddleware)
 app.add_middleware(RequestIdMiddleware)
 install_error_handlers(app)
 app.include_router(health.router)
@@ -93,4 +96,5 @@ app.include_router(chat.router)
 app.include_router(models.router)
 app.include_router(admin.router)
 app.include_router(usage.router)
+app.include_router(metrics.router)
 dashboard.install(app)

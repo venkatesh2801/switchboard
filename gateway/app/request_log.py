@@ -141,6 +141,10 @@ class RequestLogWriter:
             await asyncio.wait(self._tasks, timeout=DRAIN_SECONDS)
 
 
+def is_logged(scope: Scope) -> bool:
+    return scope["type"] == "http" and scope["path"] == LOGGED_PATH and scope["method"] == "POST"
+
+
 class RequestLogMiddleware:
     """Must run inside RequestIdMiddleware, which supplies the id."""
 
@@ -168,6 +172,6 @@ class RequestLogMiddleware:
             record.error_code = "internal_error"
             raise
         finally:
-            if scope["path"] == LOGGED_PATH and scope["method"] == "POST":
+            if is_logged(scope):
                 record.latency_ms = round((time.perf_counter() - record.started) * 1000)
                 scope["app"].state.request_log.write_soon(record)

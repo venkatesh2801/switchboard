@@ -342,3 +342,19 @@ def test_the_dashboard_page_is_public_but_its_numbers_are_not(admin):
     assert httpx.get(f"{GATEWAY}/admin/usage").status_code == 401
     assert admin.get("/admin/usage", params={"period": "1y"}).status_code == 400
     assert admin.get("/admin/usage", params={"time_zone": "Mars/Base"}).status_code == 400
+
+
+def test_the_metrics_agree_with_the_dashboard(admin, client):
+    def counted():
+        time.sleep(0.5)  # the dashboard's rows are written after the reply
+        lines = admin.get("/metrics").raise_for_status().text.splitlines()
+        metrics = [line for line in lines if line.startswith("switchboard_requests_total{")]
+        usage = admin.get("/admin/usage", params={"period": "90d"}).json()
+        return sum(float(line.split()[-1]) for line in metrics), usage["totals"]["requests"]
+
+    metrics, dashboard = counted()
+    client.chat.completions.create(model="fake-ok", messages=MESSAGES)
+    list(client.chat.completions.create(model="fake-ok", messages=MESSAGES, stream=True))
+    with pytest.raises(openai.NotFoundError):
+        client.chat.completions.create(model="no-such-model", messages=MESSAGES)
+    assert counted() == (metrics + 3, dashboard + 3)

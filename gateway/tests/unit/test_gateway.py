@@ -325,6 +325,22 @@ async def test_failures_are_logged_too(http, stub, model, result, key, expected)
     assert found == expected
 
 
+async def test_metrics_need_the_admin_token_and_count_each_request_once(http):
+    async def ok_count():
+        token = {"Authorization": "Bearer an-admin-token-for-tests"}
+        text = (await http.get("/metrics", headers=token)).raise_for_status().text
+        assert "switchboard_requests_in_progress 0.0" in text
+        line = 'switchboard_requests_total{model="fake-ok",provider="fake",result="ok"} '
+        return float(text.partition(line)[2].partition("\n")[0] or 0)
+
+    assert (await http.get("/metrics")).status_code == 401
+    before = await ok_count()
+    chat = {"model": "fake-ok", "messages": MESSAGES}
+    await http.post("/v1/chat/completions", json=chat)
+    await http.post("/v1/chat/completions", json=chat | {"stream": True, "user": "someone else"})
+    assert await ok_count() == before + 2
+
+
 async def test_other_routes_are_not_logged(http):
     await http.get("/health")
     assert app.state.request_log.records == []
