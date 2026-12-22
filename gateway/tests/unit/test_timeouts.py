@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.breaker import Breaker
 from app.catalog import ModelAlias
 from app.main import build_client
 from app.providers.base import ErrorKind, ProviderError
@@ -109,6 +110,7 @@ async def test_a_client_that_leaves_frees_the_provider_connection():
         state = SimpleNamespace(
             adapters={"p": FakeAdapter(client, url, total_timeout=30)},
             budgets=AsyncMock(),
+            breakers={"p": Breaker("p", 0, 30)},
             settings=config,
         )
         for _ in range(5):

@@ -1,11 +1,13 @@
 """When to try again, when to switch, and which error to report."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
 
 from app import attempts
 from app.attempts import ask_providers, complete, wait_before_retry
+from app.breaker import Breaker
 from app.catalog import ModelAlias
 from app.errors import GatewayError
 from app.providers.base import ErrorKind, ProviderError
@@ -67,12 +69,13 @@ def clock(monkeypatch):
     return clock
 
 
-async def ask(*providers, budgets=None, window=60):
+async def ask(*providers, budgets=None, breakers=None, window=60):
     names = [f"p{i}" for i in range(len(providers))]
     record = RequestRecord(request_id="r")
     state = SimpleNamespace(
         adapters=dict(zip(names, providers, strict=True)),
         budgets=budgets or Budgets(),
+        breakers=breakers or {name: Breaker(name, 0, 30) for name in names},
         settings=SimpleNamespace(max_retries=2, retry_window_seconds=window),
     )
     targets = [
@@ -192,3 +195,85 @@ def test_a_short_wish_of_the_provider_is_respected():
     ]
     assert min(waits) >= 1
     assert max(waits) <= 1.25
+
+
+async def test_a_paused_provider_is_skipped(clock):
+    """The second request makes it five failures, and stops there instead of trying again."""
+    down, backup = Provider(*[failed(ErrorKind.UNREACHABLE)] * 6), Provider(*[OK] * 4)
+    breakers = {"p0": Breaker("p0", 5, 30), "p1": Breaker("p1", 5, 30)}
+    calls, waits = [], []
+    for _ in range(4):
+        result, record = await ask(down, backup, breakers=breakers)
+        assert (result, record.fell_back) == (OK, True)
+        calls.append(len(down.bodies))
+        waits.append(len(clock.waits))
+    assert calls == [3, 5, 5, 5]
+    assert waits == [2, 3, 3, 3]
+    assert [attempt.provider for attempt in record.attempts] == ["p1"]
+
+    clock.now += 31  # one test, without any retry
+    await ask(down, Provider(OK), breakers=breakers)
+    assert len(down.bodies) == 6
+
+
+async def test_which_error_is_reported_when_a_provider_is_paused(clock):
+    def paused(*names):
+        breakers = {name: Breaker(name, 1, 30) for name in ["p0", "p1"]}
+        for name in names:
+            breakers[name].failed(ErrorKind.TIMEOUT)
+        return breakers
+
+    never = Provider(OK)
+    result, record = await ask(never, never, breakers=paused("p0", "p1"))
+    assert (result.kind, result.retry_after) == (ErrorKind.PAUSED, 30)
+    assert (never.bodies, record.attempts) == ([], [])
+
+    # A provider that was really asked explains more than a pause does.
+    failing = Provider(failed(ErrorKind.AUTH_FAILED))
+    result, _ = await ask(failing, never, breakers=paused("p1"))
+    assert result.kind is ErrorKind.AUTH_FAILED
+
+    picky = Provider(failed(ErrorKind.INVALID_REQUEST))
+    result, _ = await ask(never, picky, breakers=paused("p0"))
+    assert result.kind is ErrorKind.INVALID_REQUEST
+
+    result, _ = await ask(never, never, breakers=paused("p0"), budgets=Budgets(room=0))
+    assert result is NO_ROOM
+
+
+async def test_a_request_without_budget_does_not_use_up_the_test(clock):
+    breakers = {"p0": Breaker("p0", 1, 30)}
+    breakers["p0"].failed(ErrorKind.TIMEOUT)
+    clock.now += 31
+    result, _ = await ask(Provider(OK), breakers=breakers, budgets=Budgets(room=0))
+    assert result is NO_ROOM
+    result, _ = await ask(Provider(OK), breakers=breakers)
+    assert result == OK
+    assert breakers["p0"].status == "ok"
+
+
+async def test_only_one_of_many_waiting_requests_is_the_test(clock):
+    """All of them see that the pause is over while they wait for the database."""
+
+    class SlowBudgets(Budgets):
+        async def hold(self, key, target, body):
+            await asyncio.sleep(0)
+            return await super().hold(key, target, body)
+
+    class SlowProvider(Provider):
+        async def chat_completion(self, body):
+            result = await super().chat_completion(body)
+            for _ in range(50):  # the others get their turn; the clock stands still here
+                await asyncio.sleep(0)
+            return result
+
+    breakers = {"p0": Breaker("p0", 1, 30)}
+    breakers["p0"].failed(ErrorKind.TIMEOUT)
+    clock.now += 31
+    provider, budgets = SlowProvider(OK), SlowBudgets()
+    results = await asyncio.gather(
+        *(ask(provider, breakers=breakers, budgets=budgets) for _ in range(20))
+    )
+    assert len(provider.bodies) == 1
+    assert sum(result == OK for result, _ in results) == 1
+    assert sorted(budgets.settled) == [("p0", 0, 0)] * 19 + [("p0", 1, 2)]

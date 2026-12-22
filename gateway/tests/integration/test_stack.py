@@ -50,6 +50,18 @@ def sdk(key):
     )
 
 
+def wait_for_pause(admin, name):
+    [provider] = [p for p in admin.get("/admin/providers").json() if p["name"] == name]
+    time.sleep(provider["paused_for_seconds"])
+
+
+@pytest.fixture(autouse=True)
+def the_fake_provider_is_healthy(admin, key):
+    """Failures in earlier tests must not add up to a pause. One success clears the count."""
+    wait_for_pause(admin, "fake")
+    sdk(key).chat.completions.create(model="fake-ok", messages=MESSAGES)
+
+
 @pytest.fixture
 def client(key):
     return sdk(key)
@@ -168,7 +180,9 @@ def test_a_slow_reply_still_arrives(client):
         ("no-such-model", 404, "model_not_found"),
     ],
 )
-def test_each_failure_arrives_as_the_spec_says(client, model, status, code):
+def test_each_failure_arrives_as_the_spec_says(admin, client, model, status, code):
+    if model == "fake-refused":
+        wait_for_pause(admin, "fake_down")
     with pytest.raises(openai.APIStatusError) as caught:
         client.chat.completions.create(model=model, messages=MESSAGES)
     assert (caught.value.status_code, caught.value.code) == (status, code)
@@ -275,3 +289,33 @@ def test_a_repeated_stream_comes_from_the_cache(admin):
         with pytest.raises(openai.APIError):
             ask("fake-midstream-cut")
     admin.delete(f"/admin/keys/{created['id']}")
+
+
+def provider_status(admin, name):
+    [provider] = [p for p in admin.get("/admin/providers").json() if p["name"] == name]
+    return provider["status"]
+
+
+def test_a_dead_provider_is_paused_and_the_backup_answers_at_once(admin, client):
+    times = []
+    for _ in range(3):
+        started = time.perf_counter()
+        client.chat.completions.create(model="fake-with-backup", messages=MESSAGES)
+        times.append(time.perf_counter() - started)
+    assert provider_status(admin, "fake_down") == "paused"
+    assert times[2] < 0.1  # no retries and no waits
+
+
+def test_a_paused_provider_is_used_again_once_it_works(admin, client):
+    """Takes as long as one pause, because this waits for the real one."""
+    for _ in range(2):
+        with pytest.raises(openai.InternalServerError):
+            client.chat.completions.create(model="fake-500", messages=MESSAGES)
+    with pytest.raises(openai.InternalServerError) as caught:
+        client.chat.completions.create(model="fake-ok", messages=MESSAGES)
+    assert (caught.value.status_code, caught.value.code) == (503, "provider_paused")
+    assert provider_status(admin, "fake") == "paused"
+
+    time.sleep(int(caught.value.response.headers["retry-after"]))
+    assert client.chat.completions.create(model="fake-ok", messages=MESSAGES)
+    assert provider_status(admin, "fake") == "ok"

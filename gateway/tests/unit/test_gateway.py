@@ -617,3 +617,23 @@ async def test_redis_down_does_not_stop_a_stream(http):
     app.state.cache._redis.broken = True
     state, events = await ask_for_stream(http)
     assert (state, text_in(events), events[-1]) == ("miss", "hello back", "[DONE]")
+
+
+async def test_a_paused_provider_gives_a_clear_error_and_a_status(http, stub):
+    stub.result = ProviderError(ErrorKind.FAILED, "it broke")
+    admin = {"Authorization": "Bearer an-admin-token-for-tests"}
+    assert [(await ask(http))[1].status_code for _ in range(3)] == [502, 502, 503]
+    assert stub.calls == 5
+
+    _, response = await ask(http, stream=True)
+    assert (response.status_code, response.json()["error"]["code"]) == (503, "provider_paused")
+    assert 1 <= int(response.headers["retry-after"]) <= 30
+    assert "x-should-retry" not in response.headers  # waiting does help
+    assert app.state.request_log.records[-1].error_code == "provider_paused"
+
+    providers = {p["name"]: p for p in (await http.get("/admin/providers", headers=admin)).json()}
+    paused = providers["fake"]
+    assert (paused["status"], paused["failures_in_a_row"]) == ("paused", 5)
+    assert 1 <= paused["paused_for_seconds"] <= 30
+    assert providers["fake_down"]["status"] == "ok"
+    assert (await http.get("/admin/providers")).status_code == 401

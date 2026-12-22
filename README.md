@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, request logging, timeouts, a fake provider and Groq.
+Built so far: API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider and Groq.
 
 ## Start
 
@@ -22,6 +22,7 @@ This also starts Postgres and Redis, and brings the tables up to date.
 | `GET /admin/keys` | `ADMIN_TOKEN` | Lists keys with their limits and spending, without the keys themselves |
 | `PATCH /admin/keys/{id}` with `{"requests_per_minute": 20, "budget_usd": 5}` | `ADMIN_TOKEN` | Sets one or both limits. `null` removes one |
 | `DELETE /admin/keys/{id}` | `ADMIN_TOKEN` | Revokes a key |
+| `GET /admin/providers` | `ADMIN_TOKEN` | Says which providers are paused for failing too often |
 | `GET /health` | none | Says the process is up, and the provider mode |
 
 Send the key as `Authorization: Bearer <key>`. The OpenAI SDK does this for you.
@@ -57,6 +58,15 @@ Streamed and whole replies share the cache. A saved reply is sent as a stream if
 - With a budget, each try needs its own hold. If the budget has no room for another try, the gateway stops and returns the provider's error.
 
 `request_logs` has one row per request. `request_attempts` has one row per provider call, including the failed ones that a retry hid.
+
+## Circuit breaker
+
+A provider that fails 5 times in a row is paused for 30 seconds. Requests then go straight to the fallback, without retries or a timeout first. Without a fallback, the client gets a 503 `provider_paused` with `Retry-After`. Cached replies still work.
+
+- After the pause, one request tests the provider. If it works, the pause is over for everybody. If it fails, the next pause begins.
+- Error 5xx, timeouts, broken replies and refused connections count, and each retry counts too. Rate limits, wrong keys and invalid requests don't, because the provider still answers.
+- The pause is for the whole provider, not for one model. The count is kept in memory, so it starts again when the gateway restarts, and several gateways would each keep their own.
+- `BREAKER_FAILURES` and `BREAKER_PAUSE_SECONDS` in `.env` change the numbers. `BREAKER_FAILURES=0` turns it off.
 
 ## Streaming
 

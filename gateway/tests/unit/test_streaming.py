@@ -8,6 +8,7 @@ import pytest
 
 from app import attempts
 from app.attempts import ask_providers
+from app.breaker import Breaker
 from app.catalog import ModelAlias
 from app.providers.base import ErrorKind, ProviderError
 from app.request_log import RequestRecord
@@ -102,13 +103,16 @@ def no_waiting(monkeypatch):
     monkeypatch.setattr(attempts, "sleep", sleep)
 
 
-async def ask(*providers, client=None, first_token_timeout=5, stream_timeout=5, saved=None):
+async def ask(
+    *providers, client=None, first_token_timeout=5, stream_timeout=5, breakers=None, saved=None
+):
     names = [f"p{i}" for i in range(len(providers))]
     record = RequestRecord(request_id="r")
     budgets = Budgets()
     state = SimpleNamespace(
         adapters=dict(zip(names, providers, strict=True)),
         budgets=budgets,
+        breakers=breakers or {name: Breaker(name, 0, 30) for name in names},
         settings=SimpleNamespace(
             max_retries=2,
             retry_window_seconds=60,
@@ -213,3 +217,32 @@ async def test_only_a_finished_reply_is_saved():
     [reply] = saved
     assert reply["choices"][0]["message"]["content"] == "hello back"
     assert reply["usage"] == USAGE["usage"]
+
+
+async def test_a_stream_ends_the_pause_with_its_first_word():
+    """A long reply must not keep everybody else waiting until its end."""
+    breaker = Breaker("p0", 1, pause_seconds=0.01)
+    breaker.failed(ErrorKind.TIMEOUT)
+    await asyncio.sleep(0.02)
+    seen = []
+
+    class Watching(Client):
+        async def send(self, message):
+            seen.append(breaker.status)
+            await super().send(message)
+
+    await ask(Provider(HELLO, END, USAGE), client=Watching(), breakers={"p0": breaker})
+    assert set(seen) == {"ok"}
+
+
+async def test_streams_that_keep_breaking_pause_the_provider():
+    breakers = {"p0": Breaker("p0", 2, 30)}
+    for _ in range(2):
+        await ask(Provider(HELLO, BROKEN), breakers=breakers)
+    assert breakers["p0"].status == "paused"
+
+
+async def test_a_client_that_leaves_says_nothing_about_the_provider():
+    breakers = {"p0": Breaker("p0", 1, 30)}
+    await ask(Provider(HELLO, HANG), client=Client(hangs_up_after=1), breakers=breakers)
+    assert (breakers["p0"].status, breakers["p0"].failures) == ("ok", 0)
