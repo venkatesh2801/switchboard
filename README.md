@@ -4,7 +4,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
+Built so far: several gateways behind a load balancer, a dashboard, Prometheus metrics, load tests, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
 
 ## Start
 
@@ -13,6 +13,23 @@ Copy `.env.example` to `.env`, set `ADMIN_TOKEN`, then:
     docker compose up --build --wait
 
 This also starts Postgres and Redis, and brings the tables up to date. The dashboard is then at http://localhost:8000/dashboard/ and asks for your `ADMIN_TOKEN`.
+
+## Several gateways
+
+One gateway process can use one CPU core. To use more, start several behind a load balancer (nginx), on the same port:
+
+    docker compose down
+    docker compose -f compose.yaml -f balancer/compose.yaml up --build --wait --scale gateway=4
+
+- They act as one. API keys, budgets and logs are in Postgres. Rate limits, cached replies and the circuit breaker are in Redis.
+- nginx gives each request to the gateway with the fewest open requests. It finds new and stopped gateways within about 2 seconds.
+- If a gateway can't be reached, the request goes to another one. A request that a gateway has already received is never sent twice, because a provider may be working on it. If that gateway dies, the client gets a 502.
+- Gateways that start together take turns with the database migrations.
+
+To go back to one, run the first command with both files, then start as usual:
+
+    docker compose -f compose.yaml -f balancer/compose.yaml down
+    docker compose up --wait
 
 ## Use
 
@@ -69,7 +86,7 @@ A provider that fails 5 times in a row is paused for 30 seconds. Requests then g
 
 - After the pause, one request tests the provider. If it works, the pause is over for everybody. If it fails, the next pause begins.
 - Error 5xx, timeouts, broken replies and refused connections count, and each retry counts too. Rate limits, wrong keys and invalid requests don't, because the provider still answers.
-- The pause is for the whole provider, not for one model. The count is kept in memory, so it starts again when the gateway restarts, and several gateways would each keep their own.
+- The pause is for the whole provider, not for one model. The count and the pause are in Redis, so several gateways share them and a restart doesn't end a pause. Each gateway renews its copy up to 10 times a second, so requests to a healthy provider hardly ever wait for Redis. If Redis is down, each gateway decides alone.
 - `BREAKER_FAILURES` and `BREAKER_PAUSE_SECONDS` in `.env` change the numbers. `BREAKER_FAILURES=0` turns it off.
 
 ## Streaming
@@ -118,7 +135,7 @@ Memory, CPU time and open connections of the process are there too. Two queries 
 
 The first is the number of requests per second for each result. The second is the time in which 95% of the replies are done.
 
-- The counters are in memory. They start again at 0 with the gateway, and several gateways would each have their own. The dashboard reads the database, so it keeps everything.
+- The counters are in memory. They start again at 0 with the gateway, and each gateway has its own. Prometheus finds all of them. The dashboard reads the database, so it keeps everything.
 - API keys and costs are only on the dashboard.
 - Whoever runs Prometheus has your `ADMIN_TOKEN`, so only give it to one you trust.
 
@@ -143,7 +160,7 @@ From `gateway/`:
 
     uv run pytest            # needs nothing running
     uv run pytest -m db      # needs Postgres and Redis from Docker Compose
-    uv run pytest -m e2e     # needs the whole stack, in fake mode
+    uv run pytest -m e2e     # needs the whole stack with one gateway, in fake mode
 
 From `dashboard/`, after `npm install`:
 
@@ -155,7 +172,7 @@ After every push, GitHub runs all of these, and the tests of the fake provider (
 
     docker compose -f compose.yaml -f loadtest/compose.yaml run --rm --build locust
 
-This takes about two minutes and prints the table below. It starts its own copy of the stack, so your data and your dashboard stay as they are. To stop the copy afterwards:
+This takes about two minutes and prints the first table below. It starts its own copy of the stack, so your data and your dashboard stay as they are. To stop the copy afterwards:
 
     docker compose -f compose.yaml -f loadtest/compose.yaml down
 
@@ -163,26 +180,53 @@ It can't reach a real provider. Its network has no way out to the internet, its 
 
 **What this measures:** how much work the gateway itself can do. The fake provider answers at once, and each client asks again as soon as it has its reply. A real model needs far longer than the gateway, and its rate limit is reached far earlier. So these are not numbers for real traffic.
 
+### One gateway
+
 Measured on 2026-12-22 with one gateway process, in Docker Desktop on a Windows laptop (Intel Core i5-12450H, 8 cores, 12 threads). The same laptop also ran the clients, the fake provider, Postgres and Redis:
 
 | Test | Requests per second | Average | p50 | p95 | p99 | Refused |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| One client, straight to the fake provider | 1411 | 0.7 ms | 1 ms | 1 ms | 1 ms | 0.0% |
-| One client, through the gateway | 277 | 3.5 ms | 3 ms | 4 ms | 5 ms | 0.0% |
-| 50 clients, straight to the fake provider | 2938 | 17.0 ms | 16 ms | 21 ms | 30 ms | 0.0% |
-| 50 clients, through the gateway | 377 | 132.2 ms | 120 ms | 230 ms | 310 ms | 0.0% |
-| 50 clients, replies from the cache | 1061 | 47.0 ms | 44 ms | 150 ms | 260 ms | 0.0% |
-| 50 clients, streams of half a second | 94 | 549.1 ms | 540 ms | 630 ms | 680 ms | 0.0% |
-| 100 clients, streams of half a second | 161 | 637.7 ms | 620 ms | 790 ms | 910 ms | 0.0% |
-| 200 clients, streams of half a second | 139 | 1472.0 ms | 1600 ms | 2100 ms | 2700 ms | 0.4% |
-| 400 clients, streams of half a second | 151 | 2433.7 ms | 2600 ms | 3400 ms | 3500 ms | 19.2% |
+| One client, straight to the fake provider | 1329 | 0.7 ms | 1 ms | 1 ms | 1 ms | 0.0% |
+| One client, through the gateway | 287 | 3.4 ms | 3 ms | 4 ms | 5 ms | 0.0% |
+| 50 clients, straight to the fake provider | 2738 | 18.2 ms | 18 ms | 21 ms | 33 ms | 0.0% |
+| 50 clients, through the gateway | 571 | 87.3 ms | 86 ms | 140 ms | 170 ms | 0.0% |
+| 50 clients, replies from the cache | 1035 | 48.2 ms | 46 ms | 150 ms | 260 ms | 0.0% |
+| 50 clients, streams of half a second | 97 | 530.2 ms | 520 ms | 610 ms | 660 ms | 0.0% |
+| 100 clients, streams of half a second | 194 | 531.5 ms | 520 ms | 600 ms | 700 ms | 0.0% |
+| 200 clients, streams of half a second | 196 | 1021.3 ms | 1000 ms | 1200 ms | 1300 ms | 0.0% |
+| 400 clients, streams of half a second | 196 | 1973.2 ms | 2100 ms | 2300 ms | 2500 ms | 0.0% |
 
-- The gateway adds about 2.8 ms to a request when it is not busy.
-- One process handles about 380 requests per second, or about 1,060 from the cache. The limit is the one CPU core that a Python process can use. In a profile on a cloud machine that core was full, and about 40% of its time went to the HTTP client that calls the provider.
+- The gateway adds about 2.7 ms to a request when it is not busy.
+- One process handles about 570 requests per second, or about 1,040 from the cache. The limit is the one CPU core that a Python process can use.
 - It keeps at most 100 provider connections open (`max_provider_connections` in `gateway/app/settings.py`), so about 100 streams run at the same time. With more clients, each one waits longer, and the total per second doesn't grow. If no connection is free within 2 seconds, or the database doesn't answer in time, the client gets a 503.
-- All 22,959 requests of this run were in the database at the end, also the refused ones.
+- All 26,117 requests of this run were in the database at the end.
 
-The first runs, on a cloud machine with 4 CPU cores, found two problems. Both are fixed:
+### Several gateways
 
-- A small package, `sniffio`, was missing in the Docker image. The HTTP client looked for it on disk at every request, which used 10% of the time. With it, 50 clients went from about 340 to about 430 requests per second. Results differ by about 5% from run to run.
-- Each request wrote its own log rows, and all of them competed for 5 database connections. With up to 400 clients, 441 of about 5,700 requests were missing from the log or only partly there. Now the rows are written many at a time over one connection, and tried again if the database is slow.
+This starts 4 gateways behind the load balancer and sends requests from 100 clients for 15 seconds. Change the 4 to compare:
+
+    docker compose -f compose.yaml -f loadtest/compose.yaml up --build --wait --scale gateway=4 balancer
+    docker compose -f compose.yaml -f loadtest/compose.yaml run --rm --no-deps locust scale.py
+
+On the same laptop:
+
+| Gateways | Requests per second | p50 | p95 | Failed | In the database |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 557 | 170 ms | 220 ms | 0 | 8445 of 8445 |
+| 2 | 880 | 110 ms | 190 ms | 0 | 13272 of 13272 |
+| 4 | 1215 | 81 ms | 130 ms | 0 | 18302 of 18302 |
+
+Four gateways do 2.2 times the work of one, not 4 times. They share the laptop's 8 cores with the clients, the load balancer, the fake provider, Postgres and Redis. On a cloud machine with 4 cores, two gateways did twice the work of one, and four hardly more than two, because all cores were full by then.
+
+### When a gateway dies
+
+With several gateways running, this sends requests for 20 seconds and tells you which gateway to stop meanwhile, in a second window:
+
+    docker compose -f compose.yaml -f loadtest/compose.yaml run --rm --no-deps locust failover.py
+
+On the laptop, with one of four gateways killed under full load, 26 of 23,920 requests failed: 25 in the second of the kill, which the dead gateway was working on, and one 4 seconds later. The other three took over at once, with about 1,180 instead of 1,370 replies per second at first. The speed then kept falling, to about 900. That didn't happen in the same test on a cloud machine, so it was probably the laptop slowing down under the long load.
+
+### What the tests led to
+
+- In a profile, about 40% of the gateway's time went to the HTTP client that calls the provider (httpx). The calls now go through aiohttp instead (`gateway/app/http_client.py`). On the laptop, 50 clients went from 377 to 571 requests per second. With 400 streaming clients, 19.2% were refused before and none now.
+- Each request wrote its own log rows, and all of them competed for 5 database connections. With up to 400 clients on a cloud machine, 441 of about 5,700 requests were missing from the log or only partly there. Now the rows are written many at a time over one connection, and tried again if the database is slow.

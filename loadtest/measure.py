@@ -28,14 +28,19 @@ RUNS = [
 ]
 
 
-def run(user: str, clients: int, seconds: int) -> dict:
+def run(user: str, clients: int, seconds: int, *options: str) -> dict:
     command = ["locust", "--headless", "--only-summary", "--json", "--exit-code-on-error", "0"]
-    command += ["-u", str(clients), "-r", str(clients), "-t", f"{seconds}s", user]
+    command += ["-u", str(clients), "-r", str(clients), "-t", f"{seconds}s", *options, user]
     done = subprocess.run(command, capture_output=True, text=True, check=False)
     if done.returncode != 0:
         sys.exit(done.stderr)
-    [stats] = json.loads(done.stdout)
+    # With --processes, each extra process also prints an empty list, at any moment.
+    [stats] = json.loads(done.stdout.replace("[]", ""))
     return stats
+
+
+def rate(stats: dict) -> float:
+    return stats["num_requests"] / (stats["last_request_timestamp"] - stats["start_time"])
 
 
 def percentile(stats: dict, share: float) -> float:
@@ -60,9 +65,8 @@ def main() -> None:
     for user, clients, title in RUNS:
         stats = run(user, clients, SECONDS)
         requests_done = stats["num_requests"]
-        rate = requests_done / (stats["last_request_timestamp"] - stats["start_time"])
         average = stats["total_response_time"] / requests_done
-        cells = [title, f"{rate:.0f}", f"{average:.1f} ms"]
+        cells = [title, f"{rate(stats):.0f}", f"{average:.1f} ms"]
         cells += [f"{percentile(stats, share):.0f} ms" for share in (0.5, 0.95, 0.99)]
         cells += [f"{100 * stats['num_failures'] / requests_done:.1f}%"]
         print(f"| {' | '.join(cells)} |", flush=True)
@@ -72,4 +76,5 @@ def main() -> None:
     print(f"\nRequests: {counted_now - counted}. In the database: {logged_now - logged}.")
 
 
-main()
+if __name__ == "__main__":
+    main()

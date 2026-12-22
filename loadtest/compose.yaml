@@ -19,6 +19,15 @@ services:
       GROQ_API_KEY: ""
       OPENROUTER_API_KEY: ""
 
+  # Only used by scale.py and failover.py.
+  balancer:
+    extends:
+      file: balancer/compose.yaml
+      service: balancer
+    ports: !reset []
+    volumes: # again, because with extends the path would start at the other file
+      - ./balancer/nginx.conf:/etc/nginx/nginx.conf:ro
+
   fake-provider:
     ports: !reset []
 
@@ -33,7 +42,8 @@ services:
     volumes:
       - ./loadtest:/mnt/locust:ro
     working_dir: /mnt/locust
-    entrypoint: ["python", "measure.py"]
+    entrypoint: ["python"]
+    command: ["measure.py"]
     depends_on:
       gateway:
         condition: service_healthy

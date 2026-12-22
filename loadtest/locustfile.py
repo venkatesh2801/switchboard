@@ -1,7 +1,7 @@
 """What one simulated client does. measure.py runs these classes one after the other."""
 
 from locust import FastHttpUser, task
-from stack import FAKE_PROVIDER, GATEWAY, new_key, refuse_real_providers
+from stack import BALANCER, FAKE_PROVIDER, GATEWAY, new_key, refuse_real_providers
 
 refuse_real_providers()
 KEY = new_key()
@@ -42,6 +42,10 @@ class WithoutGateway(Client):
 
 class WholeReply(Client):
     pass
+
+
+class ThroughBalancer(Client):
+    host = BALANCER
 
 
 class FromCache(Client):
