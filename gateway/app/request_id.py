@@ -61,14 +61,14 @@ class RequestIdMiddleware:
         current_request_id.set(request_id)
         state = scope.setdefault("state", {})
         state["request_id"] = request_id
+        state["response_headers"] = {}  # any step may add to these
         started = time.perf_counter()
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers["x-request-id"] = request_id
-                if "provider" in state:
-                    headers["x-switchboard-provider"] = state["provider"]
+                headers.update(state["response_headers"])
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 logger.info(
                     "%s %s %s %.0fms",

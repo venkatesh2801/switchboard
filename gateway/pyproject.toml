@@ -8,6 +8,7 @@ dependencies = [
     "fastapi>=0.168,<1",
     "httpx>=0.29,<1",
     "pydantic-settings>=2.16,<3",
+    "redis>=8.2,<9",
     "sqlalchemy[asyncio]>=2.0,<3",
     "uvicorn>=0.58,<1",
 ]
@@ -25,7 +26,7 @@ asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 testpaths = ["tests"]
 markers = [
-    "db: needs Postgres, such as the one in Docker Compose",
+    "db: needs Postgres and Redis, such as the ones in Docker Compose",
     "e2e: needs the running Docker Compose stack",
 ]
 addopts = "-m 'not db and not e2e'"

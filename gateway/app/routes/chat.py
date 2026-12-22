@@ -3,12 +3,13 @@ from fastapi.responses import JSONResponse
 
 from app.auth import require_api_key
 from app.errors import INVALID, GatewayError
+from app.rate_limit import enforce_rate_limit
 from app.schemas import ChatCompletionRequest
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
 
-@router.post("/v1/chat/completions")
+@router.post("/v1/chat/completions", dependencies=[Depends(enforce_rate_limit)])
 async def chat_completions(body: ChatCompletionRequest, request: Request) -> JSONResponse:
     record = request.state.record  # becomes the request_logs row
     record.set_requested_model(body.model)
@@ -24,7 +25,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request) -> JSO
             404, f"Unknown model {body.model!r}", INVALID, "model_not_found", "model"
         )
 
-    request.state.provider = alias.provider  # becomes the x-switchboard-provider header
+    request.state.response_headers["x-switchboard-provider"] = alias.provider
     record.provider = alias.provider
     record.provider_model = alias.provider_model
 

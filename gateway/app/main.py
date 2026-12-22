@@ -11,6 +11,8 @@ from app.keys import KeyStore
 from app.providers.base import ProviderAdapter
 from app.providers.fake import FakeAdapter
 from app.providers.groq import GroqAdapter
+from app.rate_limit import RateLimiter
+from app.redis_client import open_redis
 from app.request_id import RequestIdMiddleware, configure_logging
 from app.request_log import RequestLogMiddleware, RequestLogWriter
 from app.routes import admin, chat, health, models
@@ -50,6 +52,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     async with (
         build_client(settings) as client,
         open_database(settings.database_url.get_secret_value(), settings.db_pool_size) as db,
+        open_redis(settings.redis_url.get_secret_value()) as redis,
     ):
         app.state.settings = settings
         app.state.catalog = catalog
@@ -58,6 +61,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             for name, config in catalog.providers.items()
         }
         app.state.keys = KeyStore(db)
+        app.state.rate_limiter = RateLimiter(redis)
         app.state.request_log = RequestLogWriter(db)
         yield
         await app.state.request_log.drain()

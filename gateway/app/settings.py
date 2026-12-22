@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     """Read from environment variables with the same names, in capitals."""
 
     database_url: SecretStr
+    redis_url: SecretStr
     admin_token: SecretStr = Field(min_length=16)
 
     provider_mode: ProviderMode = ProviderMode.FAKE
