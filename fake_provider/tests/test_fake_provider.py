@@ -177,3 +177,28 @@ async def test_bad_requests_use_openai_error_shape(client, bad, status):
     r = await client.post("/v1/chat/completions", json=bad)
     assert r.status_code == status
     assert set(r.json()["error"]) == {"message", "type", "param", "code"}
+
+
+async def test_midstream_error_comes_after_three_words(sdk):
+    words = []
+    with pytest.raises(openai.APIError):
+        async for chunk in await sdk.chat.completions.create(**body("fake-midstream-error", stream=True)):
+            words.append(chunk.choices[0].delta.content)
+    assert words == ["", "This", " is", " a"]
+
+
+async def test_midstream_cut_drops_the_connection_after_three_words(client):
+    received = ""
+    with pytest.raises(httpx.RemoteProtocolError):
+        async with client.stream("POST", "/v1/chat/completions",
+                                 json=body("fake-midstream-cut", stream=True)) as r:
+            assert r.status_code == 200
+            async for text in r.aiter_text():
+                received += text
+    assert received.count("data: ") == 4
+    assert "[DONE]" not in received
+
+
+@pytest.mark.parametrize("model", ["fake-midstream-error", "fake-midstream-cut"])
+async def test_midstream_failures_without_a_stream_are_plain_errors(client, model):
+    assert (await client.post("/v1/chat/completions", json=body(model))).status_code == 500

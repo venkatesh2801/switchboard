@@ -9,9 +9,9 @@ import json
 import os
 from collections import Counter
 
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 
-from app.replies import ChatRequest, error, reply
+from app.replies import WORDS, ChatRequest, count_usage, error, reply, sse, stream
 
 HANG_SECONDS = float(os.getenv("FAKE_HANG_SECONDS", "60"))
 SLOW_SECONDS = float(os.getenv("FAKE_SLOW_SECONDS", "3"))
@@ -45,6 +45,41 @@ async def slow_first_token(req: ChatRequest):
     return await reply(req, first_token_delay=SLOW_SECONDS)
 
 
+async def midstream_error(req: ChatRequest):
+    """Streaming: three words, then an error event. The status was already 200."""
+    if not req.stream:
+        return await server_error(req)
+
+    async def broken():
+        async for event in first_words(req):
+            yield event
+        yield sse({"error": {"message": "The server had an error (fake).", "type": "server_error",
+                             "param": None, "code": "server_error"}})
+
+    return StreamingResponse(broken(), media_type="text/event-stream")
+
+
+async def midstream_cut(req: ChatRequest):
+    """Streaming: three words, then the connection drops without a goodbye."""
+    if not req.stream:
+        return await server_error(req)
+
+    async def broken():
+        async for event in first_words(req):
+            yield event
+        raise ConnectionAbortedError("cut on purpose")  # uvicorn closes the connection
+
+    return StreamingResponse(broken(), media_type="text/event-stream")
+
+
+async def first_words(req: ChatRequest):
+    """The opening chunk and three words."""
+    events = stream(req, WORDS, "stop", count_usage(req, WORDS), first_token_delay=0)
+    for _ in range(4):
+        yield await anext(events)
+    await events.aclose()
+
+
 # How often each question has failed so far. Counting per question lets tests that use
 # different words run at the same time without disturbing each other.
 failures: Counter[str] = Counter()
@@ -66,6 +101,8 @@ SCENARIOS = {
     "fake-500": server_error,
     "fake-flaky": flaky,
     "fake-not-json": not_json,
+    "fake-midstream-cut": midstream_cut,
+    "fake-midstream-error": midstream_error,
     "fake-timeout": timeout,
     "fake-slow-first-token": slow_first_token,
 }
