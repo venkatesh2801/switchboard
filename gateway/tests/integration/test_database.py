@@ -151,6 +151,13 @@ async def test_migrations_can_be_undone(url, alembic):
     alembic(url, "upgrade", "head")
 
 
+async def test_gateways_that_start_together_take_turns_with_the_migrations(url, alembic):
+    alembic(url, "downgrade", "base")
+    async with asyncio.TaskGroup() as gateways:
+        for _ in range(4):
+            gateways.create_task(asyncio.to_thread(alembic, url, "upgrade", "head"))
+
+
 class UnsteadyDatabase:
     """Real Postgres, but the first writes fail."""
 

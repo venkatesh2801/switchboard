@@ -7,6 +7,7 @@ Every label has a small, fixed set of values. A client can send any text as a mo
 a separate counter for each of them would fill the memory, so unknown names are not used.
 """
 
+import asyncio
 from collections.abc import Mapping
 
 from prometheus_client import Counter, Gauge, Histogram, disable_created_metrics
@@ -99,6 +100,7 @@ def result_of(record: RequestRecord) -> str:
     return ours or record.error_code
 
 
-def note_pauses(breakers: Mapping[str, Breaker]) -> None:
+async def note_pauses(breakers: Mapping[str, Breaker]) -> None:
+    await asyncio.gather(*(breaker.renew() for breaker in breakers.values()))
     for name, breaker in breakers.items():
         PROVIDER_PAUSED.labels(name).set(breaker.status != "ok")

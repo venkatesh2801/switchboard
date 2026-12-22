@@ -5,8 +5,11 @@ import os
 
 import asyncpg
 from alembic import context
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
+
+LOCK = 6_318_745_201  # any number that nothing else in this database uses
 
 
 async def connect() -> asyncpg.Connection:
@@ -17,6 +20,8 @@ async def connect() -> asyncpg.Connection:
 def run(connection) -> None:
     context.configure(connection=connection)
     with context.begin_transaction():
+        # Gateways that start together take turns. The first one does the work.
+        connection.execute(text(f"SELECT pg_advisory_xact_lock({LOCK})"))
         context.run_migrations()
 
 

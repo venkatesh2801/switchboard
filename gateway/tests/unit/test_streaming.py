@@ -222,7 +222,7 @@ async def test_only_a_finished_reply_is_saved():
 async def test_a_stream_ends_the_pause_with_its_first_word():
     """A long reply must not keep everybody else waiting until its end."""
     breaker = Breaker("p0", 1, pause_seconds=0.01)
-    breaker.failed(ErrorKind.TIMEOUT)
+    await breaker.failed(ErrorKind.TIMEOUT)
     await asyncio.sleep(0.02)
     seen = []
 

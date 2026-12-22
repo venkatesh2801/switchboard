@@ -1,5 +1,6 @@
 """API keys and the state of the providers. Every route needs ADMIN_TOKEN."""
 
+import asyncio
 import math
 from datetime import datetime
 from decimal import Decimal
@@ -89,6 +90,8 @@ class Provider(BaseModel):
 
 @router.get("/providers")
 async def list_providers(request: Request) -> list[Provider]:
+    breakers = request.app.state.breakers
+    await asyncio.gather(*(breaker.renew() for breaker in breakers.values()))
     return [
         Provider(
             name=name,
@@ -96,7 +99,7 @@ async def list_providers(request: Request) -> list[Provider]:
             failures_in_a_row=breaker.failures,
             paused_for_seconds=math.ceil(breaker.seconds_left),
         )
-        for name, breaker in request.app.state.breakers.items()
+        for name, breaker in breakers.items()
     ]
 
 

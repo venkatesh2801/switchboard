@@ -103,7 +103,7 @@ async def start_stream(
         if not (held_back and has_output(held_back[-1])):
             await chunks.aclose()
 
-    call.breaker.answers()
+    await call.breaker.answers()
     record.first_token_ms = round((time.perf_counter() - record.started) * 1000)
     return ReplyStream(
         call,

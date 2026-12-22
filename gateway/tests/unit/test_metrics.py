@@ -89,11 +89,11 @@ def test_text_from_outside_never_becomes_a_label(added):
     assert result_of(invented) == "invalid_request"
 
 
-def test_a_paused_provider_shows_until_it_answers_again():
+async def test_a_paused_provider_shows_until_it_answers_again():
     breaker = Breaker("groq", max_failures=1, pause_seconds=60)
-    breaker.failed(ErrorKind.TIMEOUT)
-    note_pauses({"groq": breaker})
+    await breaker.failed(ErrorKind.TIMEOUT)
+    await note_pauses({"groq": breaker})
     assert value("provider_paused", provider="groq") == 1
-    breaker.succeeded()
-    note_pauses({"groq": breaker})
+    await breaker.succeeded()
+    await note_pauses({"groq": breaker})
     assert value("provider_paused", provider="groq") == 0

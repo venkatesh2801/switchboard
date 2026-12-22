@@ -4,12 +4,13 @@ from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
-from app.breaker import Breaker
+from app.breaker import Breaker, SharedState
 from app.budget import Budgets
 from app.cache import ResponseCache
 from app.catalog import ProviderConfig, catalog_for
 from app.db import open_database
 from app.errors import install_error_handlers
+from app.http_client import AiohttpTransport
 from app.keys import KeyStore
 from app.metrics import MetricsMiddleware
 from app.providers.base import ProviderAdapter
@@ -48,9 +49,7 @@ def build_client(settings: Settings) -> httpx.AsyncClient:
             connect=settings.connect_timeout_seconds,
             pool=settings.pool_timeout_seconds,
         ),
-        limits=httpx.Limits(
-            max_connections=settings.max_provider_connections, max_keepalive_connections=20
-        ),
+        transport=AiohttpTransport(settings.max_provider_connections),
     )
 
 
@@ -69,8 +68,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             name: build_adapter(config, client, settings)
             for name, config in catalog.providers.items()
         }
+        shared = SharedState(redis)
         app.state.breakers = {
-            name: Breaker(name, settings.breaker_failures, settings.breaker_pause_seconds)
+            name: Breaker(name, settings.breaker_failures, settings.breaker_pause_seconds, shared)
             for name in catalog.providers
         }
         app.state.db = db

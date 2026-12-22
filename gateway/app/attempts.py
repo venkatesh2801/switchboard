@@ -128,10 +128,10 @@ class Call:
         record: RequestRecord,
     ) -> "Call":
         breaker = state.breakers[target.provider]
-        breaker.check()  # first, so a paused provider costs no database query
+        await breaker.check()  # first, so a paused provider costs no database query
         hold = await state.budgets.hold(key, target, provider_body)
         try:
-            breaker.start()  # last, so a request without budget can't use up the test
+            await breaker.start()  # last, so a request without budget can't use up the test
         except ProviderError:
             await state.budgets.settle(hold, 0, 0)
             raise
@@ -143,12 +143,12 @@ class Call:
 
     async def succeed(self, reply: dict[str, Any]) -> None:
         """The reply is anything with OpenAI's usage field."""
-        self.breaker.succeeded()
+        await self.breaker.succeeded()
         self.record.set_usage(reply)
         await self._end(self.record.prompt_tokens, self.record.completion_tokens)
 
     async def fail(self, error: ProviderError, may_have_cost: bool = False) -> None:
-        self.breaker.failed(error.kind)
+        await self.breaker.failed(error.kind)
         _, _, self.attempt.error_code = PROVIDER_ERRORS[error.kind]
         tokens = None if error.may_have_cost or may_have_cost else 0
         await self._end(tokens, tokens)

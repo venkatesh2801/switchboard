@@ -217,33 +217,33 @@ async def test_a_paused_provider_is_skipped(clock):
 
 
 async def test_which_error_is_reported_when_a_provider_is_paused(clock):
-    def paused(*names):
+    async def paused(*names):
         breakers = {name: Breaker(name, 1, 30) for name in ["p0", "p1"]}
         for name in names:
-            breakers[name].failed(ErrorKind.TIMEOUT)
+            await breakers[name].failed(ErrorKind.TIMEOUT)
         return breakers
 
     never = Provider(OK)
-    result, record = await ask(never, never, breakers=paused("p0", "p1"))
+    result, record = await ask(never, never, breakers=await paused("p0", "p1"))
     assert (result.kind, result.retry_after) == (ErrorKind.PAUSED, 30)
     assert (never.bodies, record.attempts) == ([], [])
 
     # A provider that was really asked explains more than a pause does.
     failing = Provider(failed(ErrorKind.AUTH_FAILED))
-    result, _ = await ask(failing, never, breakers=paused("p1"))
+    result, _ = await ask(failing, never, breakers=await paused("p1"))
     assert result.kind is ErrorKind.AUTH_FAILED
 
     picky = Provider(failed(ErrorKind.INVALID_REQUEST))
-    result, _ = await ask(never, picky, breakers=paused("p0"))
+    result, _ = await ask(never, picky, breakers=await paused("p0"))
     assert result.kind is ErrorKind.INVALID_REQUEST
 
-    result, _ = await ask(never, never, breakers=paused("p0"), budgets=Budgets(room=0))
+    result, _ = await ask(never, never, breakers=await paused("p0"), budgets=Budgets(room=0))
     assert result is NO_ROOM
 
 
 async def test_a_request_without_budget_does_not_use_up_the_test(clock):
     breakers = {"p0": Breaker("p0", 1, 30)}
-    breakers["p0"].failed(ErrorKind.TIMEOUT)
+    await breakers["p0"].failed(ErrorKind.TIMEOUT)
     clock.now += 31
     result, _ = await ask(Provider(OK), breakers=breakers, budgets=Budgets(room=0))
     assert result is NO_ROOM
@@ -268,7 +268,7 @@ async def test_only_one_of_many_waiting_requests_is_the_test(clock):
             return result
 
     breakers = {"p0": Breaker("p0", 1, 30)}
-    breakers["p0"].failed(ErrorKind.TIMEOUT)
+    await breakers["p0"].failed(ErrorKind.TIMEOUT)
     clock.now += 31
     provider, budgets = SlowProvider(OK), SlowBudgets()
     results = await asyncio.gather(

@@ -141,6 +141,7 @@ async def stub(completion, monkeypatch):
     async with app.router.lifespan_context(app):
         app.state.keys = StubKeys()
         app.state.budgets = StubBudgets()
+        app.state.breakers = {name: Breaker(name, 5, 30) for name in app.state.breakers}
         app.state.cache = ResponseCache(StubRedis(), ttl_seconds=60)
         app.state.rate_limiter = StubRateLimiter()
         app.state.request_log = StubRequestLog()
