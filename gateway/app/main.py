@@ -9,6 +9,7 @@ from app.budget import Budgets
 from app.cache import ResponseCache
 from app.catalog import ProviderConfig, catalog_for
 from app.db import open_database
+from app.demo import Demo
 from app.errors import install_error_handlers
 from app.http_client import AiohttpTransport
 from app.keys import KeyStore
@@ -21,7 +22,7 @@ from app.rate_limit import RateLimiter
 from app.redis_client import open_redis
 from app.request_id import RequestIdMiddleware, configure_logging
 from app.request_log import RequestLogMiddleware, RequestLogWriter
-from app.routes import admin, chat, dashboard, health, metrics, models, usage
+from app.routes import admin, chat, dashboard, demo, health, metrics, models, usage
 from app.settings import Settings
 
 
@@ -79,6 +80,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.cache = ResponseCache(redis, settings.cache_ttl_seconds)
         app.state.rate_limiter = RateLimiter(redis)
         app.state.request_log = RequestLogWriter(db)
+        app.state.demo = Demo(app.state)
         yield
         await app.state.request_log.drain()
 
@@ -97,4 +99,5 @@ app.include_router(models.router)
 app.include_router(admin.router)
 app.include_router(usage.router)
 app.include_router(metrics.router)
+app.include_router(demo.router)
 dashboard.install(app)

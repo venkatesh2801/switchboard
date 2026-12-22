@@ -31,8 +31,7 @@ async def test_files_with_a_fixed_name_are_kept_by_the_browser(client):
     assert (code.text, "immutable" in code.headers["cache-control"]) == ("the code", True)
 
 
-async def test_the_front_door_leads_to_the_dashboard(client):
-    assert (await client.get("/")).headers["location"] == "/dashboard/"
+async def test_a_missing_file_is_a_404(client):
     assert (await client.get("/dashboard/nothing-here")).status_code == 404
 
 

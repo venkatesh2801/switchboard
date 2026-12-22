@@ -1,9 +1,8 @@
-"""Serves the dashboard page. The page itself holds no data and asks for ADMIN_TOKEN."""
+"""Serves the pages. The dashboard page itself holds no data and asks for ADMIN_TOKEN."""
 
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 from starlette.types import Scope
@@ -34,7 +33,3 @@ def install(app: FastAPI, folder: Path = BUILT_PAGE) -> None:
     if not folder.is_dir():
         return  # the gateway also works without the page, for example in tests
     app.mount("/dashboard", DashboardFiles(directory=folder, html=True))
-
-    @app.get("/", include_in_schema=False)
-    async def home() -> RedirectResponse:
-        return RedirectResponse("/dashboard/")

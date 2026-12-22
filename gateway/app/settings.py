@@ -41,4 +41,6 @@ class Settings(BaseSettings):
 
     hide_private_data: bool = True  # phone numbers, emails, Aadhaar and PAN, from providers
 
+    demo_page: bool = True  # a public page with pretend providers
+
     db_pool_size: int = Field(default=5, gt=0)  # Neon's free tier allows few connections

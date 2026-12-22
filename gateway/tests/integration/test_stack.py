@@ -364,6 +364,23 @@ def test_the_dashboard_page_is_public_but_its_numbers_are_not(admin):
     assert admin.get("/admin/usage", params={"time_zone": "Mars/Base"}).status_code == 400
 
 
+def test_the_demo_works_without_a_key_and_is_not_logged(admin):
+    def requests():
+        return admin.get("/admin/usage?period=24h").json()["totals"]["requests"]
+
+    before = requests()
+    with httpx.Client(base_url=GATEWAY) as visitor:
+        page = visitor.get("/", follow_redirects=True)
+        assert (page.status_code, page.url.path) == (200, "/demo")
+        body = {"question": "Is 98765 43210 yours?", "broken": True, "visitor": str(uuid.uuid4())}
+        reply = visitor.post("/demo/ask", json=body).raise_for_status().text
+    assert reply.count('"step": "failed"') == 3
+    assert '"provider": "backup", "received": "Is [PHONE_1] yours?"' in reply
+    assert '"step": "finished"' in reply
+    time.sleep(1)
+    assert requests() == before
+
+
 def test_the_metrics_agree_with_the_dashboard(admin, client):
     def counted():
         time.sleep(0.5)  # the dashboard's rows are written after the reply
