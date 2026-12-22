@@ -1,6 +1,7 @@
 """The HTTP call shared by every provider that speaks OpenAI's format."""
 
 import asyncio
+import math
 from typing import Any, ClassVar
 
 import httpx
@@ -14,6 +15,7 @@ class OpenAIHttpAdapter:
         422: ErrorKind.INVALID_REQUEST,
         401: ErrorKind.AUTH_FAILED,
         403: ErrorKind.AUTH_FAILED,
+        404: ErrorKind.MODEL_MISSING,
         429: ErrorKind.RATE_LIMITED,
     }
 
@@ -72,8 +74,19 @@ class OpenAIHttpAdapter:
 
     def _error_from(self, response: httpx.Response) -> ProviderError:
         kind = self.kind_by_status.get(response.status_code, ErrorKind.FAILED)
+        wait = _seconds(response.headers.get("retry-after"))
         try:
             error = response.json()["error"]
-            return ProviderError(kind, str(error["message"]), error.get("code"))
+            message, code = str(error["message"]), error.get("code")
         except (ValueError, KeyError, TypeError):  # not JSON, or not OpenAI's error shape
-            return ProviderError(kind, f"The provider returned HTTP {response.status_code}")
+            message, code = f"The provider returned HTTP {response.status_code}", None
+        return ProviderError(kind, message, code, retry_after=wait)
+
+
+def _seconds(header: str | None) -> float | None:
+    """Retry-After can also be a date. No provider here sends one, so that counts as unknown."""
+    try:
+        seconds = float(header or "")
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None

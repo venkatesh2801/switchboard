@@ -5,6 +5,7 @@ from typing import Any, Protocol
 class ErrorKind(StrEnum):
     INVALID_REQUEST = "invalid_request"  # the provider rejected what the client sent
     AUTH_FAILED = "auth_failed"  # the provider rejected our key, not the client's
+    MODEL_MISSING = "model_missing"  # the provider doesn't know the model we asked for
     RATE_LIMITED = "rate_limited"
     TIMEOUT = "timeout"
     UNREACHABLE = "unreachable"  # no connection was made
@@ -21,12 +22,14 @@ class ProviderError(Exception):
         message: str,
         code: str | None = None,
         may_have_cost: bool = False,
+        retry_after: float | None = None,
     ) -> None:
         super().__init__(message)
         self.kind = kind
         self.message = message
         self.code = code  # the provider's own error code, if it sent one
         self.may_have_cost = may_have_cost  # the provider may have done the work anyway
+        self.retry_after = retry_after  # seconds, if the provider said how long to wait
 
 
 class ProviderAdapter(Protocol):

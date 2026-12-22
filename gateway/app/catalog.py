@@ -21,6 +21,7 @@ class ModelAlias(BaseModel):
     provider: str
     provider_model: str
     max_output_tokens: int = Field(gt=0)  # the most this model can write in one reply
+    fallbacks: list[str] = []  # other aliases to ask, in order, when this one fails
 
 
 class Catalog(BaseModel):
@@ -28,11 +29,22 @@ class Catalog(BaseModel):
     models: dict[str, ModelAlias]
 
     @model_validator(mode="after")
-    def every_alias_has_a_provider(self) -> "Catalog":
+    def every_name_exists(self) -> "Catalog":
         for name, alias in self.models.items():
             if alias.provider not in self.providers:
                 raise ValueError(f"model {name!r} uses unknown provider {alias.provider!r}")
+            for fallback in alias.fallbacks:
+                if fallback == name or fallback not in self.models:
+                    raise ValueError(f"model {name!r} can't fall back to {fallback!r}")
         return self
+
+    def targets(self, name: str) -> list[ModelAlias]:
+        """What to ask for this name, in order. Empty if the name is unknown.
+
+        Only the alias's own list counts. A fallback's fallbacks are not followed.
+        """
+        alias = self.models.get(name)
+        return [alias, *(self.models[other] for other in alias.fallbacks)] if alias else []
 
     def require_local_addresses(self) -> None:
         for name, provider in self.providers.items():

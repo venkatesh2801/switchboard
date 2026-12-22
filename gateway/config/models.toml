@@ -45,3 +45,14 @@ max_output_tokens = 10
 provider = "fake_down"
 provider_model = "fake-ok"
 max_output_tokens = 10
+
+[models."fake-flaky"] # fails twice, then works
+provider = "fake"
+provider_model = "fake-flaky"
+max_output_tokens = 10
+
+[models."fake-with-backup"] # its provider is down, so fake-ok answers
+provider = "fake_down"
+provider_model = "fake-ok"
+max_output_tokens = 10
+fallbacks = ["fake-ok"]

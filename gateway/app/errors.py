@@ -1,6 +1,7 @@
 """Every error leaves the gateway in OpenAI's shape, so SDKs can parse it."""
 
 import logging
+import math
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -18,6 +19,7 @@ API_ERROR = "api_error"
 PROVIDER_ERRORS: dict[ErrorKind, tuple[int, str, str]] = {
     ErrorKind.INVALID_REQUEST: (400, INVALID, "invalid_request"),
     ErrorKind.AUTH_FAILED: (502, API_ERROR, "provider_auth_failed"),
+    ErrorKind.MODEL_MISSING: (502, API_ERROR, "provider_error"),
     ErrorKind.RATE_LIMITED: (429, "rate_limit_error", "provider_rate_limited"),
     ErrorKind.TIMEOUT: (504, API_ERROR, "provider_timeout"),
     ErrorKind.UNREACHABLE: (502, API_ERROR, "provider_unreachable"),
@@ -57,13 +59,20 @@ async def on_gateway_error(request: Request, exc: GatewayError) -> JSONResponse:
 
 async def on_provider_error(request: Request, exc: ProviderError) -> JSONResponse:
     status, type_, code = PROVIDER_ERRORS[exc.kind]
+    headers = {}
+    if exc.kind is ErrorKind.RATE_LIMITED:
+        if exc.retry_after is not None:
+            headers["retry-after"] = str(math.ceil(exc.retry_after))
+    elif exc.kind is not ErrorKind.OVERLOADED:
+        # The gateway has already tried again. If the SDK did too, three calls would become nine.
+        headers["x-should-retry"] = "false"
     if exc.kind is ErrorKind.AUTH_FAILED:
         # The provider's message may quote part of our key.
         message = "The provider rejected the gateway"
-        return _respond(request, GatewayError(status, message, type_, code))
+        return _respond(request, GatewayError(status, message, type_, code), headers)
     if exc.kind is ErrorKind.INVALID_REQUEST:
         code = exc.code or code
-    return _respond(request, GatewayError(status, exc.message, type_, code))
+    return _respond(request, GatewayError(status, exc.message, type_, code), headers)
 
 
 async def on_database_error(request: Request, exc: DatabaseUnavailable) -> JSONResponse:

@@ -1,4 +1,4 @@
-"""Writes one request_logs row per chat request, after the reply has gone out.
+"""Writes one request_logs row per chat request, and one request_attempts row per call, after the reply has gone out.
 
 The client never waits for Postgres. The cost is that a crash can lose the last few rows,
 so this table is not safe to enforce a budget from. Prompts and replies are never stored.
@@ -7,7 +7,7 @@ so this table is not safe to enforce a budget from. Prompts and replies are neve
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -24,9 +24,11 @@ DRAIN_SECONDS = 10
 INSERT = """
     INSERT INTO request_logs (
         request_id, api_key_id, requested_model, provider, provider_model, status_code,
-        error_code, prompt_tokens, completion_tokens, latency_ms, cache_hit, cost_usd
+        error_code, prompt_tokens, completion_tokens, latency_ms, cache_hit, retry_count,
+        fell_back, cost_usd
     ) VALUES (
-        $1, $2, $3, $4::text, $5::text, $6, $7, $8::integer, $9::integer, $10, $11::boolean,
+        $1, $2, $3, $4::text, $5::text, $6, $7, $8::integer, $9::integer, $10, $11::boolean, $12,
+        $13,
         CASE WHEN $11::boolean THEN 0 ELSE (
             SELECT ($8::integer * input_usd_per_mtok + $9::integer * output_usd_per_mtok) / 1000000
             FROM model_prices
@@ -36,6 +38,22 @@ INSERT = """
         ) END
     )
 """
+
+INSERT_ATTEMPTS = """
+    INSERT INTO request_attempts
+        (request_id, provider, provider_model, error_code, latency_ms, attempt)
+    SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[], $5::integer[]) WITH ORDINALITY
+"""
+
+
+@dataclass
+class Attempt:
+    """One call to a provider."""
+
+    provider: str
+    provider_model: str
+    error_code: str | None = None
+    latency_ms: int = 0
 
 
 @dataclass
@@ -51,6 +69,9 @@ class RequestRecord:
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     cache_hit: bool = False
+    retry_count: int = 0
+    fell_back: bool = False
+    attempts: list[Attempt] = field(default_factory=list)
     status_code: int = 500
     latency_ms: int = 0
 
@@ -95,7 +116,18 @@ class RequestLogWriter:
                 record.completion_tokens,
                 record.latency_ms,
                 record.cache_hit,
+                record.retry_count,
+                record.fell_back,
             )
+            if record.attempts:
+                await self._db.execute(
+                    INSERT_ATTEMPTS,
+                    record.request_id,
+                    [attempt.provider for attempt in record.attempts],
+                    [attempt.provider_model for attempt in record.attempts],
+                    [attempt.error_code for attempt in record.attempts],
+                    [attempt.latency_ms for attempt in record.attempts],
+                )
         except Exception:
             # The client already has its reply, so there is nobody to tell but the server log.
             logger.exception("Could not write the request log")
