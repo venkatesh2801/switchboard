@@ -1,0 +1,25 @@
+# Puts Switchboard online on Render's free plan. In Render: New > Blueprint, then pick this repository.
+# Postgres is at Neon and Redis at Upstash, both free and also in Singapore.
+services:
+  - type: web
+    name: switchboard
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./gateway/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeployTrigger: checksPass # a push goes online only after the tests on GitHub have passed
+    envVars:
+      - key: DATABASE_URL # Render asks for the ones with "sync: false"
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: ADMIN_TOKEN
+        generateValue: true
+      - key: PROVIDER_MODE # no real provider can be reached
+        value: fake
+      - key: DB_CONNECT_SECONDS # Neon sleeps after 5 minutes and needs a moment to wake up
+        value: "10"
+      - key: FORWARDED_ALLOW_IPS # every request comes through Render's own proxy
+        value: "*"

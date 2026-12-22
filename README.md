@@ -62,6 +62,8 @@ To go back to one, run the first command with both files, then start as usual:
 
 Send the key as `Authorization: Bearer <key>`. The OpenAI SDK does this for you.
 
+A chat request can be up to 5 MB, and a larger one gets a 413. Without a valid key, the gateway doesn't read the request at all, so strangers can't fill its memory.
+
 ## Rate limits
 
 A new key has no limit. With one, the key may make that many chat requests in any 60 seconds, counted in Redis. Over the limit, the client gets a 429 with `Retry-After`. If Redis is down, keys with a limit get a 503 and keys without one keep working.
@@ -190,6 +192,22 @@ The first is the number of requests per second for each result. The second is th
 - A new provider needs an adapter in `gateway/app/providers/` if it differs from OpenAI's format, an entry in the models file, and a price in a migration.
 
 Rebuild after changing any code or config.
+
+## Online
+
+`render.yaml` describes the setup for free plans: the gateway on [Render](https://render.com/docs/free), Postgres at [Neon](https://neon.com/pricing) and Redis at [Upstash](https://upstash.com/pricing/redis).
+
+1. Create a Postgres project at Neon and a Redis database at Upstash, both in Singapore, and copy their addresses.
+2. In Render, choose New > Blueprint and pick this repository. It asks for the two addresses and makes up an `ADMIN_TOKEN`.
+
+What to expect from the free plans (checked 2026-12-22):
+
+- Render stops the gateway after 15 minutes without visitors. The next one waits about a minute.
+- Neon sleeps after 5 minutes. The gateway gives it 10 seconds to wake up (`DB_CONNECT_SECONDS`).
+- Upstash allows 500,000 commands a month, and a rate limit check takes 7. So the demo page counts its visitors without Redis.
+- Connections to both are encrypted, and the gateway checks their certificates.
+
+It starts in fake mode without the fake provider, so only the demo page gives answers.
 
 ## Tests
 
