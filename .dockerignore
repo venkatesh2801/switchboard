@@ -1,0 +1,10 @@
+# The gateway's image is built from the whole repository, so list what it may see. .env is not here.
+*
+!dashboard
+!gateway
+**/.venv
+**/node_modules
+**/dist
+**/.pytest_cache
+**/__pycache__
+**/tests

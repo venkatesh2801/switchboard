@@ -2,7 +2,7 @@
 
 A self-hosted, OpenAI-compatible LLM gateway. Applications call it with a key it issued. It passes the request to a model provider and logs each request with its tokens, cost and latency.
 
-Built so far: API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
+Built so far: a dashboard, API keys with a rate limit and a monthly budget, streaming, a reply cache, retries and fallback, a circuit breaker, request logging, timeouts, a fake provider, Groq and OpenRouter.
 
 ## Start
 
@@ -10,7 +10,7 @@ Copy `.env.example` to `.env`, set `ADMIN_TOKEN`, then:
 
     docker compose up --build --wait
 
-This also starts Postgres and Redis, and brings the tables up to date.
+This also starts Postgres and Redis, and brings the tables up to date. The dashboard is then at http://localhost:8000/dashboard/ and asks for your `ADMIN_TOKEN`.
 
 ## Use
 
@@ -23,6 +23,7 @@ This also starts Postgres and Redis, and brings the tables up to date.
 | `PATCH /admin/keys/{id}` with `{"requests_per_minute": 20, "budget_usd": 5}` | `ADMIN_TOKEN` | Sets one or both limits. `null` removes one |
 | `DELETE /admin/keys/{id}` | `ADMIN_TOKEN` | Revokes a key |
 | `GET /admin/providers` | `ADMIN_TOKEN` | Says which providers are paused for failing too often |
+| `GET /admin/usage?period=7d&time_zone=Asia/Kolkata` | `ADMIN_TOKEN` | The dashboard's numbers for the last `24h`, `7d`, `30d` or `90d` |
 | `GET /health` | none | Says the process is up, and the provider mode |
 
 Send the key as `Authorization: Bearer <key>`. The OpenAI SDK does this for you.
@@ -78,6 +79,17 @@ With `"stream": true` the reply arrives word by word, as with OpenAI.
 - `first_token_ms` in `request_logs` is the time until the first real output, including retries.
 - `FIRST_TOKEN_TIMEOUT_SECONDS` (30) and `STREAM_TIMEOUT_SECONDS` (300, counted from the first output) in `.env` set the limits.
 
+## Dashboard
+
+Usage, cost, failures and speed for each key, model and provider, and who answered whose requests. The gateway serves the page, so there is nothing else to run. The page itself is public but holds no data. Every number needs `ADMIN_TOKEN`, which the browser forgets when the tab closes.
+
+- A request has failed if the client did not get its reply, also if the client caused it, for example with a wrong key. Clients that left early don't count.
+- Speed only covers replies that a provider finished. Cached replies and errors are much faster and would hide a slow provider.
+- The provider table counts every call, so it also shows failures that a retry or a fallback made good.
+- A request with an unknown price or token count adds nothing to the cost.
+
+The code is in `dashboard/` (React, TypeScript, Vite). To work on it, start the gateway as above, then run `npm install` and `npm run dev` in that folder.
+
 ## Fake and live mode
 
 `PROVIDER_MODE=fake` is the default. The gateway then refuses to start if a provider address isn't local, so nothing can use real quota. `PROVIDER_MODE=live` adds the models in `gateway/config/models.live.toml` and needs `GROQ_API_KEY` and `OPENROUTER_API_KEY`. Load tests must stay in fake mode.
@@ -100,3 +112,7 @@ From `gateway/`:
     uv run pytest            # needs nothing running
     uv run pytest -m db      # needs Postgres and Redis from Docker Compose
     uv run pytest -m e2e     # needs the whole stack, in fake mode
+
+From `dashboard/`, after `npm install`:
+
+    npm test

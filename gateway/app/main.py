@@ -19,7 +19,7 @@ from app.rate_limit import RateLimiter
 from app.redis_client import open_redis
 from app.request_id import RequestIdMiddleware, configure_logging
 from app.request_log import RequestLogMiddleware, RequestLogWriter
-from app.routes import admin, chat, health, models
+from app.routes import admin, chat, dashboard, health, models, usage
 from app.settings import Settings
 
 
@@ -72,6 +72,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             name: Breaker(name, settings.breaker_failures, settings.breaker_pause_seconds)
             for name in catalog.providers
         }
+        app.state.db = db
         app.state.keys = KeyStore(db)
         app.state.budgets = Budgets(db)
         app.state.cache = ResponseCache(redis, settings.cache_ttl_seconds)
@@ -91,3 +92,5 @@ app.include_router(health.router)
 app.include_router(chat.router)
 app.include_router(models.router)
 app.include_router(admin.router)
+app.include_router(usage.router)
+dashboard.install(app)

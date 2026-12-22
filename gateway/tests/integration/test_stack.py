@@ -319,3 +319,26 @@ def test_a_paused_provider_is_used_again_once_it_works(admin, client):
     time.sleep(int(caught.value.response.headers["retry-after"]))
     assert client.chat.completions.create(model="fake-ok", messages=MESSAGES)
     assert provider_status(admin, "fake") == "ok"
+
+
+def test_the_dashboard_counts_a_request(admin):
+    created = admin.post("/admin/keys", json={"name": "e2e dashboard"}).json()
+    client = sdk(created["key"])
+    client.chat.completions.create(model="fake-ok", messages=MESSAGES)
+    with pytest.raises(openai.BadRequestError):
+        client.chat.completions.create(model="no-such-model", messages=[])
+    time.sleep(0.5)  # logs are written after the reply
+    params = {"period": "24h", "time_zone": "Asia/Calcutta"}
+    usage = admin.get("/admin/usage", params=params).raise_for_status().json()
+    [row] = [row for row in usage["by_key"] if row["key_id"] == created["id"]]
+    assert (row["name"], row["requests"], row["errors"]) == ("e2e dashboard", 2, 1)
+    assert Decimal(row["cost_usd"]) > 0
+    assert len(usage["over_time"]) == 24
+    admin.delete(f"/admin/keys/{created['id']}")
+
+
+def test_the_dashboard_page_is_public_but_its_numbers_are_not(admin):
+    assert "Switchboard" in httpx.get(f"{GATEWAY}/dashboard/").text
+    assert httpx.get(f"{GATEWAY}/admin/usage").status_code == 401
+    assert admin.get("/admin/usage", params={"period": "1y"}).status_code == 400
+    assert admin.get("/admin/usage", params={"time_zone": "Mars/Base"}).status_code == 400
