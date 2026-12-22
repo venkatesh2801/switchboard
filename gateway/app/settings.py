@@ -24,7 +24,9 @@ class Settings(BaseSettings):
 
     connect_timeout_seconds: float = Field(default=2, gt=0)  # opening the connection
     read_timeout_seconds: float = Field(default=30, gt=0)  # silence between two pieces of data
-    total_timeout_seconds: float = Field(default=60, gt=0)  # the whole provider call
+    total_timeout_seconds: float = Field(default=60, gt=0)  # a whole call without streaming
+    first_token_timeout_seconds: float = Field(default=30, gt=0)  # until a stream really starts
+    stream_timeout_seconds: float = Field(default=300, gt=0)  # a whole streamed reply
     pool_timeout_seconds: float = Field(default=2, gt=0)  # waiting for one of our own connections
     max_provider_connections: int = Field(default=100, gt=0)
 

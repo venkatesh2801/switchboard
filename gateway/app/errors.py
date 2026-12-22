@@ -57,8 +57,18 @@ async def on_gateway_error(request: Request, exc: GatewayError) -> JSONResponse:
     return _respond(request, exc, {"x-should-retry": "false"} if no_retry else None)
 
 
-async def on_provider_error(request: Request, exc: ProviderError) -> JSONResponse:
+def describe(exc: ProviderError) -> GatewayError:
+    """What the client is told about a provider's failure."""
     status, type_, code = PROVIDER_ERRORS[exc.kind]
+    if exc.kind is ErrorKind.AUTH_FAILED:
+        # The provider's message may quote part of our key.
+        return GatewayError(status, "The provider rejected the gateway", type_, code)
+    if exc.kind is ErrorKind.INVALID_REQUEST:
+        code = exc.code or code
+    return GatewayError(status, exc.message, type_, code)
+
+
+async def on_provider_error(request: Request, exc: ProviderError) -> JSONResponse:
     headers = {}
     if exc.kind is ErrorKind.RATE_LIMITED:
         if exc.retry_after is not None:
@@ -66,13 +76,7 @@ async def on_provider_error(request: Request, exc: ProviderError) -> JSONRespons
     elif exc.kind is not ErrorKind.OVERLOADED:
         # The gateway has already tried again. If the SDK did too, three calls would become nine.
         headers["x-should-retry"] = "false"
-    if exc.kind is ErrorKind.AUTH_FAILED:
-        # The provider's message may quote part of our key.
-        message = "The provider rejected the gateway"
-        return _respond(request, GatewayError(status, message, type_, code), headers)
-    if exc.kind is ErrorKind.INVALID_REQUEST:
-        code = exc.code or code
-    return _respond(request, GatewayError(status, exc.message, type_, code), headers)
+    return _respond(request, describe(exc), headers)
 
 
 async def on_database_error(request: Request, exc: DatabaseUnavailable) -> JSONResponse:

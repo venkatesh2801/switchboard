@@ -56,3 +56,13 @@ provider = "fake_down"
 provider_model = "fake-ok"
 max_output_tokens = 10
 fallbacks = ["fake-ok"]
+
+[models."fake-midstream-error"] # streaming: three words, then an error
+provider = "fake"
+provider_model = "fake-midstream-error"
+max_output_tokens = 10
+
+[models."fake-midstream-cut"] # streaming: three words, then the connection drops
+provider = "fake"
+provider_model = "fake-midstream-cut"
+max_output_tokens = 10

@@ -1,25 +1,21 @@
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
-from app.attempts import ask_providers
+from app.attempts import ask_providers, complete
 from app.auth import require_api_key
 from app.cache import cache_key
 from app.errors import INVALID, GatewayError
 from app.rate_limit import enforce_rate_limit
 from app.schemas import ChatCompletionRequest
+from app.streaming import ChatStreamResponse, start_stream
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
 
 @router.post("/v1/chat/completions", dependencies=[Depends(enforce_rate_limit)])
-async def chat_completions(body: ChatCompletionRequest, request: Request) -> JSONResponse:
+async def chat_completions(body: ChatCompletionRequest, request: Request) -> Response:
     record = request.state.record  # becomes the request_logs row
     record.set_requested_model(body.model)
-
-    if body.stream:
-        raise GatewayError(
-            400, "Streaming is not supported yet", INVALID, "streaming_not_supported", "stream"
-        )
 
     state = request.app.state
     targets = state.catalog.targets(body.model)
@@ -34,6 +30,15 @@ async def chat_completions(body: ChatCompletionRequest, request: Request) -> JSO
     headers = request.state.response_headers
     headers["x-switchboard-provider"] = first.provider
     api_key = request.state.api_key
+
+    if body.stream:
+        headers["x-switchboard-cache"] = "bypass"
+        try:
+            reply = await ask_providers(start_stream, state, api_key, targets, body, record)
+        finally:
+            headers["x-switchboard-provider"] = record.provider
+        return ChatStreamResponse(reply)
+
     key = cache_key(api_key.id, first, body.to_provider_body(first.provider_model))
     # The standard header: no-cache asks for a new reply, no-store also keeps it out of the cache.
     wishes = request.headers.get("cache-control", "").lower()
@@ -48,7 +53,7 @@ async def chat_completions(body: ChatCompletionRequest, request: Request) -> JSO
 
     headers["x-switchboard-cache"] = "miss" if may_read else "bypass"
     try:
-        completion = await ask_providers(state, api_key, targets, body, record)
+        completion = await ask_providers(complete, state, api_key, targets, body, record)
     finally:
         headers["x-switchboard-provider"] = record.provider  # the last one asked
     # A reply from a fallback is not saved: the first choice should answer once it is back.

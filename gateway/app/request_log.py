@@ -25,10 +25,10 @@ INSERT = """
     INSERT INTO request_logs (
         request_id, api_key_id, requested_model, provider, provider_model, status_code,
         error_code, prompt_tokens, completion_tokens, latency_ms, cache_hit, retry_count,
-        fell_back, cost_usd
+        fell_back, first_token_ms, cost_usd
     ) VALUES (
         $1, $2, $3, $4::text, $5::text, $6, $7, $8::integer, $9::integer, $10, $11::boolean, $12,
-        $13,
+        $13, $14,
         CASE WHEN $11::boolean THEN 0 ELSE (
             SELECT ($8::integer * input_usd_per_mtok + $9::integer * output_usd_per_mtok) / 1000000
             FROM model_prices
@@ -71,6 +71,8 @@ class RequestRecord:
     cache_hit: bool = False
     retry_count: int = 0
     fell_back: bool = False
+    first_token_ms: int | None = None  # only for a streamed reply
+    started: float = field(default_factory=time.perf_counter)
     attempts: list[Attempt] = field(default_factory=list)
     status_code: int = 500
     latency_ms: int = 0
@@ -118,6 +120,7 @@ class RequestLogWriter:
                 record.cache_hit,
                 record.retry_count,
                 record.fell_back,
+                record.first_token_ms,
             )
             if record.attempts:
                 await self._db.execute(
@@ -151,7 +154,6 @@ class RequestLogMiddleware:
 
         record = RequestRecord(request_id=scope["state"]["request_id"])
         scope["state"]["record"] = record
-        started = time.perf_counter()
 
         async def send_and_note_status(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -167,5 +169,5 @@ class RequestLogMiddleware:
             raise
         finally:
             if scope["path"] == LOGGED_PATH and scope["method"] == "POST":
-                record.latency_ms = round((time.perf_counter() - started) * 1000)
+                record.latency_ms = round((time.perf_counter() - record.started) * 1000)
                 scope["app"].state.request_log.write_soon(record)

@@ -1,3 +1,4 @@
+from collections.abc import AsyncGenerator
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -35,4 +36,8 @@ class ProviderError(Exception):
 class ProviderAdapter(Protocol):
     async def chat_completion(self, body: dict[str, Any]) -> dict[str, Any]:
         """Return an OpenAI-shaped chat completion, or raise ProviderError."""
+        ...
+
+    def stream_chat_completion(self, body: dict[str, Any]) -> AsyncGenerator[dict[str, Any]]:
+        """Yield OpenAI-shaped chunks. Ends normally only if the reply is whole."""
         ...

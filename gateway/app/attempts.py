@@ -10,10 +10,13 @@ Each attempt is a separate provider call, so each one gets its own hold on the b
 import random
 import time
 from asyncio import sleep
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 
 from starlette.datastructures import State
 
+from app.budget import Budgets, Hold
 from app.catalog import ModelAlias
 from app.errors import PROVIDER_ERRORS, GatewayError
 from app.keys import ApiKey
@@ -42,14 +45,18 @@ def wait_before_retry(error: ProviderError, retries: int, max_retries: int) -> f
     return random.uniform(0, min(FIRST_BACKOFF_SECONDS * 2**retries, LONGEST_WAIT_SECONDS))
 
 
-async def ask_providers(
+async def ask_providers[Reply](
+    ask_once: Callable[..., Awaitable[Reply]],
     state: State,
     key: ApiKey,
     targets: list[ModelAlias],
     body: ChatCompletionRequest,
     record: RequestRecord,
-) -> dict[str, Any]:
-    """Return the first good reply, or raise the error that best explains the failure."""
+) -> Reply:
+    """Return the first good reply, or raise the error that best explains the failure.
+
+    ask_once is complete, or start_stream for a reply that arrives in pieces.
+    """
     give_up_at = time.monotonic() + state.settings.retry_window_seconds
     failure: ProviderError | None = None
 
@@ -58,7 +65,7 @@ async def ask_providers(
         retries = 0
         while True:
             try:
-                return await _attempt(state, key, target, body, record)
+                return await ask_once(state, key, target, body, record)
             except GatewayError:
                 # The budget has no room. That explains a first attempt, but not a later one.
                 if failure is None:
@@ -86,32 +93,65 @@ async def ask_providers(
     raise failure
 
 
-async def _attempt(
+@dataclass
+class Call:
+    """One call to one provider: its hold on the budget and its row in request_attempts."""
+
+    budgets: Budgets
+    hold: Hold | None
+    record: RequestRecord
+    attempt: Attempt
+    started: float
+
+    @classmethod
+    async def begin(
+        cls,
+        state: State,
+        key: ApiKey,
+        target: ModelAlias,
+        provider_body: dict[str, Any],
+        record: RequestRecord,
+    ) -> "Call":
+        hold = await state.budgets.hold(key, target, provider_body)
+        record.provider = target.provider
+        record.provider_model = target.provider_model
+        attempt = Attempt(target.provider, target.provider_model)
+        record.attempts.append(attempt)
+        return cls(state.budgets, hold, record, attempt, time.perf_counter())
+
+    async def succeed(self, reply: dict[str, Any]) -> None:
+        """The reply is anything with OpenAI's usage field."""
+        self.record.set_usage(reply)
+        await self._end(self.record.prompt_tokens, self.record.completion_tokens)
+
+    async def fail(self, error: ProviderError, may_have_cost: bool = False) -> None:
+        _, _, self.attempt.error_code = PROVIDER_ERRORS[error.kind]
+        tokens = None if error.may_have_cost or may_have_cost else 0
+        await self._end(tokens, tokens)
+
+    async def abandon(self) -> None:
+        """The client left. That is no fault of the provider, so it isn't logged as one."""
+        await self._end(None, None)
+
+    async def _end(self, input_tokens: int | None, output_tokens: int | None) -> None:
+        self.attempt.latency_ms = round((time.perf_counter() - self.started) * 1000)
+        await self.budgets.settle(self.hold, input_tokens, output_tokens)
+
+
+async def complete(
     state: State,
     key: ApiKey,
     target: ModelAlias,
     body: ChatCompletionRequest,
     record: RequestRecord,
 ) -> dict[str, Any]:
-    """Call one provider once, inside the key's budget."""
+    """Call one provider once, and wait for the whole reply."""
     provider_body = body.to_provider_body(target.provider_model)
-    hold = await state.budgets.hold(key, target, provider_body)
-
-    record.provider = target.provider
-    record.provider_model = target.provider_model
-    attempt = Attempt(target.provider, target.provider_model)
-    record.attempts.append(attempt)
-    started = time.perf_counter()
+    call = await Call.begin(state, key, target, provider_body, record)
     try:
         completion = await state.adapters[target.provider].chat_completion(provider_body)
     except ProviderError as error:
-        _, _, attempt.error_code = PROVIDER_ERRORS[error.kind]
-        tokens = None if error.may_have_cost else 0
-        await state.budgets.settle(hold, tokens, tokens)
+        await call.fail(error)
         raise
-    finally:
-        attempt.latency_ms = round((time.perf_counter() - started) * 1000)
-
-    record.set_usage(completion)
-    await state.budgets.settle(hold, record.prompt_tokens, record.completion_tokens)
+    await call.succeed(completion)
     return completion
