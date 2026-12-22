@@ -21,5 +21,7 @@ services:
         value: fake
       - key: DB_CONNECT_SECONDS # Neon sleeps after 5 minutes and needs a moment to wake up
         value: "10"
+      - key: REDIS_CONNECT_SECONDS
+        value: "3"
       - key: FORWARDED_ALLOW_IPS # every request comes through Render's own proxy
         value: "*"

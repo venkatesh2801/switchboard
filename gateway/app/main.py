@@ -65,7 +65,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             settings.db_pool_size,
             settings.db_connect_seconds,
         ) as db,
-        open_redis(settings.redis_url.get_secret_value()) as redis,
+        open_redis(settings.redis_url.get_secret_value(), settings.redis_connect_seconds) as redis,
     ):
         app.state.settings = settings
         app.state.catalog = catalog

@@ -45,3 +45,4 @@ class Settings(BaseSettings):
 
     db_pool_size: int = Field(default=5, gt=0)
     db_connect_seconds: float = Field(default=2, gt=0)  # a sleeping Neon needs longer to wake up
+    redis_connect_seconds: float = Field(default=1, gt=0)
