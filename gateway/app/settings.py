@@ -28,4 +28,6 @@ class Settings(BaseSettings):
     pool_timeout_seconds: float = Field(default=2, gt=0)  # waiting for one of our own connections
     max_provider_connections: int = Field(default=100, gt=0)
 
+    cache_ttl_seconds: int = Field(default=3600, ge=0)  # 0 turns the cache off
+
     db_pool_size: int = Field(default=5, gt=0)  # Neon's free tier allows few connections

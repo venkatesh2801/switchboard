@@ -20,20 +20,20 @@ LOGGED_PATH = "/v1/chat/completions"
 DRAIN_SECONDS = 10
 
 # The cost uses the newest price that has started. No price or no token count gives null,
-# which means "unknown", not "free".
+# which means "unknown", not "free". A cache hit is free, and its tokens show what it saved.
 INSERT = """
     INSERT INTO request_logs (
         request_id, api_key_id, requested_model, provider, provider_model, status_code,
-        error_code, prompt_tokens, completion_tokens, latency_ms, cost_usd
+        error_code, prompt_tokens, completion_tokens, latency_ms, cache_hit, cost_usd
     ) VALUES (
-        $1, $2, $3, $4::text, $5::text, $6, $7, $8::integer, $9::integer, $10,
-        (
+        $1, $2, $3, $4::text, $5::text, $6, $7, $8::integer, $9::integer, $10, $11::boolean,
+        CASE WHEN $11::boolean THEN 0 ELSE (
             SELECT ($8::integer * input_usd_per_mtok + $9::integer * output_usd_per_mtok) / 1000000
             FROM model_prices
             WHERE provider = $4::text AND provider_model = $5::text AND effective_from <= now()
             ORDER BY effective_from DESC
             LIMIT 1
-        )
+        ) END
     )
 """
 
@@ -50,6 +50,7 @@ class RequestRecord:
     error_code: str | None = None
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    cache_hit: bool = False
     status_code: int = 500
     latency_ms: int = 0
 
@@ -93,6 +94,7 @@ class RequestLogWriter:
                 record.prompt_tokens,
                 record.completion_tokens,
                 record.latency_ms,
+                record.cache_hit,
             )
         except Exception:
             # The client already has its reply, so there is nobody to tell but the server log.

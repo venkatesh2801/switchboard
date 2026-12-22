@@ -5,6 +5,7 @@ import httpx
 from fastapi import FastAPI
 
 from app.budget import Budgets
+from app.cache import ResponseCache
 from app.catalog import ProviderConfig, catalog_for
 from app.db import open_database
 from app.errors import install_error_handlers
@@ -63,6 +64,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         }
         app.state.keys = KeyStore(db)
         app.state.budgets = Budgets(db)
+        app.state.cache = ResponseCache(redis, settings.cache_ttl_seconds)
         app.state.rate_limiter = RateLimiter(redis)
         app.state.request_log = RequestLogWriter(db)
         yield
