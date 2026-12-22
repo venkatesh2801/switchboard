@@ -11,7 +11,7 @@ from collections import Counter
 
 from fastapi.responses import HTMLResponse, StreamingResponse
 
-from app.replies import WORDS, ChatRequest, count_usage, error, reply, sse, stream
+from app.replies import WORDS, ChatRequest, count_usage, error, reply, sse, stream, text_of
 
 HANG_SECONDS = float(os.getenv("FAKE_HANG_SECONDS", "60"))
 SLOW_SECONDS = float(os.getenv("FAKE_SLOW_SECONDS", "3"))
@@ -19,6 +19,16 @@ SLOW_SECONDS = float(os.getenv("FAKE_SLOW_SECONDS", "3"))
 
 async def ok(req: ChatRequest):
     return await reply(req)
+
+
+async def echo(req: ChatRequest):
+    """Repeats the last message, and prints it, so you can see what really arrived here.
+
+    A stream sends 4 characters at a time, so it cuts words and numbers in two.
+    """
+    text = text_of(req.messages[-1].get("content"))
+    print(f"fake-echo received: {text}", flush=True)
+    return await reply(req, whole=[text[i:i + 4] for i in range(0, len(text), 4)])
 
 
 async def rate_limited(req: ChatRequest):
@@ -97,6 +107,7 @@ async def flaky(req: ChatRequest):
 
 SCENARIOS = {
     "fake-ok": ok,
+    "fake-echo": echo,
     "fake-429": rate_limited,
     "fake-500": server_error,
     "fake-flaky": flaky,

@@ -2,6 +2,7 @@
 would skip the network, and the network is where three of the failures live."""
 
 import asyncio
+import json
 import os
 import socket
 import subprocess
@@ -85,6 +86,19 @@ async def test_stream_ends_with_done(client):
     r = await client.post("/v1/chat/completions", json=body(stream=True))
     assert r.headers["content-type"].startswith("text/event-stream")
     assert r.text.endswith("data: [DONE]\n\n")
+
+
+@pytest.mark.parametrize("stream", [False, True])
+async def test_echo_repeats_the_last_message(client, stream):
+    messages = [{"role": "system", "content": "x"}, {"role": "user", "content": "Call 98765 43210"}]
+    r = await client.post("/v1/chat/completions", json=body(
+        "fake-echo", messages=messages, stream=stream))
+    if stream:
+        chunks = [json.loads(line[6:]) for line in r.text.split("\n\n") if "{" in line]
+        pieces = [c["choices"][0]["delta"].get("content", "") for c in chunks]
+        assert pieces == ["", "Call", " 987", "65 4", "3210", ""]
+    else:
+        assert r.json()["choices"][0]["message"]["content"] == "Call 98765 43210"
 
 
 async def test_rate_limit(client, sdk):

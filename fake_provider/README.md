@@ -5,6 +5,7 @@ Looks like OpenAI's chat completions API. The model name picks what happens.
 | Model | What the client sees |
 | --- | --- |
 | `fake-ok` | Normal reply, streamed or not |
+| `fake-echo` | Your last message, in pieces of 4 characters if streamed. It also prints the message to its log |
 | `fake-429` | HTTP 429 with `Retry-After: 1` |
 | `fake-500` | HTTP 500 with an OpenAI error body |
 | `fake-flaky` | For the same messages: HTTP 500 twice, then a normal reply, then again from the start |

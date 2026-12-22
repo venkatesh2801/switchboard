@@ -10,7 +10,8 @@ from typing import Any
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-WORDS = "This is a fixed ten word reply from the fake.".split()
+# The pieces of a stream. Together they are the whole reply.
+WORDS = ["This", " is", " a", " fixed", " ten", " word", " reply", " from", " the", " fake."]
 TOKEN_GAP_SECONDS = float(os.getenv("FAKE_TOKEN_GAP_SECONDS", "0.05"))
 
 
@@ -31,10 +32,10 @@ def error(status: int, message: str, type_: str, code: str,
     return JSONResponse(body, status_code=status, headers=headers)
 
 
-async def reply(req: ChatRequest, first_token_delay: float = 0):
-    limit = req.max_completion_tokens or req.max_tokens or len(WORDS)
-    words = WORDS[:limit]
-    finish_reason = "stop" if words == WORDS else "length"
+async def reply(req: ChatRequest, first_token_delay: float = 0, whole: list[str] = WORDS):
+    limit = req.max_completion_tokens or req.max_tokens or len(whole)
+    words = whole[:limit]
+    finish_reason = "stop" if words == whole else "length"
     usage = count_usage(req, words)
 
     if req.stream:
@@ -50,7 +51,7 @@ async def reply(req: ChatRequest, first_token_delay: float = 0):
         "model": req.model,
         "choices": [{
             "index": 0,
-            "message": {"role": "assistant", "content": " ".join(words)},
+            "message": {"role": "assistant", "content": "".join(words)},
             "finish_reason": finish_reason,
         }],
         "usage": usage,
@@ -74,8 +75,8 @@ async def stream(req: ChatRequest, words: list[str], finish_reason: str,
     await asyncio.sleep(first_token_delay)
 
     yield chunk({"role": "assistant", "content": ""})
-    for i, word in enumerate(words):
-        yield chunk({"content": word if i == 0 else " " + word})
+    for word in words:
+        yield chunk({"content": word})
         await asyncio.sleep(TOKEN_GAP_SECONDS)
     yield chunk({}, finish_reason)
     if include_usage:

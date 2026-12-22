@@ -16,6 +16,11 @@ provider = "fake"
 provider_model = "fake-ok"
 max_output_tokens = 10
 
+[models."fake-echo"] # repeats the last message
+provider = "fake"
+provider_model = "fake-echo"
+max_output_tokens = 10000
+
 [models."fake-429"]
 provider = "fake"
 provider_model = "fake-429"
