@@ -1,0 +1,25 @@
+[project]
+name = "switchboard-gateway"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.168,<1",
+    "httpx>=0.29,<1",
+    "pydantic-settings>=2.16,<3",
+    "uvicorn>=0.58,<1",
+]
+
+[dependency-groups]
+dev = [
+    "openai>=3.74,<4",
+    "pytest>=9.2,<10",
+    "pytest-asyncio>=1.5,<2",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["e2e: needs the running Docker Compose stack"]
+addopts = "-m 'not e2e'"

@@ -1,0 +1,27 @@
+from enum import StrEnum
+from typing import Any, Protocol
+
+
+class ErrorKind(StrEnum):
+    INVALID_REQUEST = "invalid_request"  # the provider rejected what the client sent
+    AUTH_FAILED = "auth_failed"  # the provider rejected our key, not the client's
+    RATE_LIMITED = "rate_limited"
+    TIMEOUT = "timeout"
+    UNREACHABLE = "unreachable"  # no connection was made
+    FAILED = "failed"  # any other failure, including a reply we can't use
+
+
+class ProviderError(Exception):
+    """The only exception an adapter may raise for a failed provider call."""
+
+    def __init__(self, kind: ErrorKind, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+        self.code = code  # the provider's own error code, if it sent one
+
+
+class ProviderAdapter(Protocol):
+    async def chat_completion(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Return an OpenAI-shaped chat completion, or raise ProviderError."""
+        ...

@@ -1,0 +1,36 @@
+# Which names clients may ask for, and which provider answers each one.
+# Outside Docker, use localhost in place of fake-provider.
+
+[providers.fake]
+base_url = "http://fake-provider:9000/v1"
+
+[providers.fake_down]
+base_url = "http://fake-provider:9999/v1" # nothing listens here
+
+[models."fake-ok"]
+provider = "fake"
+provider_model = "fake-ok"
+
+[models."fake-429"]
+provider = "fake"
+provider_model = "fake-429"
+
+[models."fake-500"]
+provider = "fake"
+provider_model = "fake-500"
+
+[models."fake-not-json"]
+provider = "fake"
+provider_model = "fake-not-json"
+
+[models."fake-timeout"]
+provider = "fake"
+provider_model = "fake-timeout"
+
+[models."fake-slow-first-token"]
+provider = "fake"
+provider_model = "fake-slow-first-token"
+
+[models."fake-refused"]
+provider = "fake_down"
+provider_model = "fake-ok"
